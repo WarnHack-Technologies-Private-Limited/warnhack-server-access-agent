@@ -1,0 +1,31 @@
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [server-agent, local-agent, windows-agent]
+    defaults:
+      run:
+        working-directory: ${{ matrix.agent }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ matrix.agent }}/go.mod
+          cache-dependency-path: ${{ matrix.agent }}/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+      - if: matrix.agent == 'windows-agent'
+        run: GOOS=windows go build ./...

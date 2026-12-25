@@ -1,0 +1,46 @@
+name: Something does not work
+description: Report a fault in one of the agents
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security hole?** Do not report it here. Use the private way: Security tab, "Report a vulnerability".
+        Everybody can read this issue. Remove tokens, addresses, host names and user names.
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Which agent?
+      options:
+        - server-agent (Linux server)
+        - local-agent (your own computer)
+        - windows-agent (Windows PC)
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What the program prints with --version
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Debian 12 on x86-64
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what did you expect, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from the log
+      description: The troubleshooting page says where it is. Remove private details first.
+      render: text

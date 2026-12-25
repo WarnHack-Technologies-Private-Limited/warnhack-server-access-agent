@@ -1,0 +1,36 @@
+# Changelog
+
+Changes that matter to people who run the agents. The three agents share one version number.
+
+This repository begins with 4.37.0. Earlier versions were developed elsewhere and are not described here.
+
+## 4.37.0 (25 December 2026)
+
+What the agents do in this version.
+
+**Server agent (Linux)**
+
+- Opens login shells, runs single commands, transfers files and sends health figures over one outgoing connection
+- Shells opened in Cloud mode survive a lost connection
+- Can run terminals as another user (`RUN_AS_USER`),
+  with that user's rights in the file manager too, and limit the file manager to folders (`FILE_ALLOWED_DIRS`)
+- Can block commands in terminals, as a help against mistakes, and reports commands that were typed
+- Gets new credentials by itself when the old ones end
+- Updates itself. Waits for open terminals, for 24 hours at most, warns 5 minutes before, and goes back to the version
+  before if the new one cannot connect
+
+**Local agent (Linux, macOS, Windows)**
+
+- Connects the browser to a server directly, through the relay, or over SSH
+- Transfers files over SSH
+- Updates itself when no terminal is open, after 24 hours at the latest
+
+**Windows agent (early)**
+
+- Remote desktop in the browser, with keyboard, mouse, clipboard text, several screens and Ctrl+Alt+Del
+- Files with the rights of the signed-in person, and health figures
+- Shows an icon, and a red bar while somebody is connected
+- Renews its access token and closes its folder to other users of the PC. Neither has been tried on a real Windows PC
+- Does not update itself
+
+**Known limits:** see the [weak points](docs/security-model.md#known-weak-points).

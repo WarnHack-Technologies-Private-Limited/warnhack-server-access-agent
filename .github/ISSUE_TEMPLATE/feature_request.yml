@@ -1,0 +1,20 @@
+name: Idea
+description: Something the agents should do, or do differently
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do, and what is in the way?
+      description: Describe the problem first, then your idea.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+  - type: textarea
+    id: security
+    attributes:
+      label: Would the agent need new rights, or send something new?
+      description: If you do not know, say so.
