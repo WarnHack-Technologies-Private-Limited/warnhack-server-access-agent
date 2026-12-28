@@ -156,9 +156,12 @@ One command, see [uninstall](#uninstall). If the machine is gone or you no longe
 
 ### Can I host the server myself?
 
-No. The WarnHack server, the web app and the relay for remote desktop are not in this repository and are not
-published. The agents have a `GATEWAY_URL` setting, but nothing here answers at the other end, and the updater always
-downloads from WarnHack.
+Yes, with a licence. The full WarnHack Terminal can run on your own servers, and the licence includes updates.
+[Talk to our sales team](https://warnhack.com/contact) about it.
+
+The WarnHack server, the web app and the relay for remote desktop are not open source and are not in this repository.
+The agents, as published here, connect to the hosted service at terminal.warnhack.com and update from it. Changing
+`GATEWAY_URL` alone does not give you a server of your own.
 
 ### Is it malware? The name warns of hacks
 
