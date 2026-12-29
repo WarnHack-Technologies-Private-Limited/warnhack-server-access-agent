@@ -29,6 +29,7 @@ The code is in [`config.go`](../server-agent/internal/config/config.go).
 | `MAX_PER_USER` | `3` | The same for one WarnHack user. `0` does not mean "no limit", it leaves the limit at 3 |
 | `METRICS_INTERVAL_SEC` | `5` | Seconds between health figures. Below 1 means 5 |
 | `UPDATE_INTERVAL_HOURS` | `1` | Hours between checks for updates. `0` means 1, not "never". The agent also checks 30 seconds after each start |
+| `AUTO_UPDATE` | `true` | `false` [turns automatic updates off](#turn-automatic-updates-off) |
 | `AGENT_NAME` | host name | Name sent at registration |
 | `GATEWAY_URL` | `https://terminalapi.warnhack.com` | Address of the WarnHack server. Updates do not follow it |
 | `GATEWAY_CERT_FINGERPRINT` | empty | SHA-256 fingerprint of the server's certificate. If set, the control connection accepts no other |
@@ -64,9 +65,40 @@ gets a new access token. That includes values from environment variables.
 | Command | What it does |
 |---|---|
 | `warnhack-server-agent --version` | Shows the version |
+| `sudo warnhack-server-agent --update` | Installs a newer version now, if there is one, and restarts the agent. This closes terminals opened through WarnHack |
+| `warnhack-server-agent --verify <file>` | Checks that a downloaded program is from WarnHack, see [verify and build](verify-and-build.md#check-a-download) |
 | `sudo warnhack-server-agent --status` | Shows the ID, whether the agent runs, and the settings in effect with their origin |
 | `sudo INSTALL_TOKEN=... warnhack-server-agent --register` | Registers the server. A running agent uses the new registration after its next restart |
 | `sudo warnhack-server-agent --uninstall` | Removes the agent, see [server agent](server-agent.md#uninstall) |
+
+### Turn automatic updates off
+
+For the server agent, in `sudo systemctl edit warnhack-server-agent`, then restart it:
+
+```ini
+[Service]
+Environment=AUTO_UPDATE=false
+```
+
+Or from the start, with the install command: `... | sudo AUTO_UPDATE=false bash`. The agent saves the setting when it
+registers.
+
+For the local agent on Linux use `systemctl --user edit warnhack-local-agent`, on macOS the file named
+[below](#local-agent).
+
+- **Off means off.** Nothing is installed by itself: not after 24 hours, not when WarnHack marks a release as urgent, and
+  not when WarnHack asks all agents to update.
+- The agent still asks for the current version every hour, and writes to its log once when there is a new one, with
+  `urgent=true` if it is.
+- **You are now the one who closes holes.** Only the newest version gets fixes, see the [security policy](../SECURITY.md).
+- To update: `sudo warnhack-server-agent --update`, or `warnhack-local-agent --update` without `sudo`. It ends with 0 if
+  the newest version is installed, and with another number if something went wrong. It checks the signature like an
+  automatic update.
+- To install a certain version with Ansible or in CI, take the program, `checksums.txt` and `checksums.txt.minisig` of
+  that version, check them with [`--verify`](verify-and-build.md#check-a-download), put the program in place and restart
+  the service.
+- Only `true`, `1`, `yes` and `on` turn it on. Anything else counts as off. For the server agent, removing the line is not
+  enough, see [how settings are saved](#how-settings-are-saved): set `AUTO_UPDATE=true`.
 
 ## Local agent
 
@@ -80,6 +112,7 @@ installer again replaces that file. The code is in [`config.go`](../local-agent/
 | `ALLOWED_ORIGINS` | empty | More web addresses that may connect, separated by commas. `https://terminal.warnhack.com` and pages on `localhost` and `127.0.0.1` always may |
 | `MAX_SESSIONS_PER_MINUTE` | `10` | New connections a minute |
 | `MAX_CONCURRENT_SESSIONS` | `5` | Sessions at the same time |
+| `AUTO_UPDATE` | `true` | `false` [turns automatic updates off](#turn-automatic-updates-off) |
 | `USE_TLS` | off | `1` makes it answer with TLS and a certificate it makes itself. The same as `--tls` |
 | `GATEWAY_URL` | `https://terminalapi.warnhack.com` | Used to enrol and to uninstall. Updates do not follow it |
 | `CONFIG_DIR` | `~/.warnhack/local-agent` | Folder of `agent.json`. The TLS certificate stays in the default folder |
@@ -88,7 +121,7 @@ installer again replaces that file. The code is in [`config.go`](../local-agent/
 
 `LOG_LEVEL`, `LOG_DIR` and `LOG_PATH` are read but have no effect. The address `127.0.0.1` cannot be changed.
 
-Commands: `--version`, `--enroll`, `--tls`, `--uninstall`.
+Commands: `--version`, `--enroll`, `--tls`, `--update`, `--verify <file>`, `--uninstall`.
 
 ## Windows agent
 

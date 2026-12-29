@@ -1,11 +1,7 @@
 package updater
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,29 +11,8 @@ import (
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/smalldisk"
 )
 
-const binName = "warnhack-server-agent-linux-amd64"
-
 func script(version string) string {
 	return fmt.Sprintf("#!/bin/sh\necho \"warnhack-agent %s (/)\"\n", version)
-}
-
-// serve publishes body as the binary, with sum (or its real checksum).
-func serve(t *testing.T, body, sum string) {
-	t.Helper()
-	if sum == "" {
-		h := sha256.Sum256([]byte(body))
-		sum = hex.EncodeToString(h[:])
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/checksums.txt" {
-			fmt.Fprintf(w, "%s  other\n%s  %s\n", sum[:60]+"0000", sum, binName)
-			return
-		}
-		fmt.Fprint(w, body)
-	}))
-	old := downloadURL
-	downloadURL = srv.URL
-	t.Cleanup(func() { srv.Close(); downloadURL = old })
 }
 
 func installed(t *testing.T) string {
@@ -60,8 +35,8 @@ func content(t *testing.T, p string) string {
 
 func TestUpdateInstallsAndRollsBack(t *testing.T) {
 	p := installed(t)
-	serve(t, script("2.0.0"), "")
-	if err := downloadAndReplace(p, downloadURL+"/"+binName, binName, "2.0.0", func() error { return nil }); err != nil {
+	publish(t, "2.0.0", script("2.0.0"), "")
+	if err := downloadAndReplace(p, downloadURL+"/"+binaryName(), binaryName(), "2.0.0", func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if content(t, p) != script("2.0.0") || content(t, backupPath(p)) != script("1.0.0") {
@@ -111,8 +86,8 @@ func TestUpdateRefusesBadDownloads(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			p := installed(t)
-			serve(t, c.body, c.sum)
-			if err := downloadAndReplace(p, downloadURL+"/"+binName, binName, "2.0.0", func() error { return nil }); err == nil {
+			publish(t, "2.0.0", c.body, c.sum)
+			if err := downloadAndReplace(p, downloadURL+"/"+binaryName(), binaryName(), "2.0.0", func() error { return nil }); err == nil {
 				t.Fatal("bad download was installed")
 			}
 			if content(t, p) != script("1.0.0") {
@@ -141,10 +116,10 @@ func TestUpdateOnAnAlmostFullDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, free := range map[string]int64{"no room": size / 2, "room for the download only": size + size/2} {
-			serve(t, pad("2.0.0"), "")
+			publish(t, "2.0.0", pad("2.0.0"), "")
 			smalldisk.Fill(t, filepath.Join(dir, "big"), free)
 			running, _ := os.Open(p) // the running agent keeps its blocks in use
-			err := downloadAndReplace(p, downloadURL+"/"+binName, binName, "2.0.0", func() error { return nil })
+			err := downloadAndReplace(p, downloadURL+"/"+binaryName(), binaryName(), "2.0.0", func() error { return nil })
 			running.Close()
 			got := content(t, p)
 			if err != nil && got != pad("1.0.0") || err == nil && got != pad("2.0.0") {

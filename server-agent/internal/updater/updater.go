@@ -1,6 +1,10 @@
 // Package updater provides auto-update for the server agent.
 // Checks terminalapi.warnhack.com/download/version for new versions,
 // downloads the binary, replaces itself, and restarts via systemd.
+//
+// SECURITY: the program and its checksum come from the same server. What counts
+// is the signature of the checksum list (internal/relsig): without a good one
+// nothing is installed, by no way through this package.
 package updater
 
 import (
@@ -25,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/relsig"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/runtimedir"
 )
 
@@ -38,10 +43,11 @@ var releaseVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 // builder wanted to run.
 func IsRelease(version string) bool { return releaseVersion.MatchString(version) }
 
-const versionURL = "https://terminalapi.warnhack.com/download/version"
-
-// downloadURL is a variable for the tests.
-var downloadURL = "https://terminalapi.warnhack.com/download"
+// Variables for the tests.
+var (
+	downloadURL = "https://terminalapi.warnhack.com/download"
+	releaseKeys = relsig.Keys
+)
 
 type versionInfo struct {
 	Version string `json:"version"`
@@ -73,6 +79,23 @@ func UpdateNow(apiURL string, host Host) bool {
 	return true
 }
 
+// Install is an update a person asks for on the command line. It does not wait,
+// and it also tries a version again that was rolled back. The version is empty
+// if there is nothing newer.
+func Install(apiURL string) (version, path string, err error) {
+	if !IsRelease(Version) {
+		return "", "", fmt.Errorf("this is a build of your own (version %s), which is never replaced", Version)
+	}
+	release, err := newer(apiURL)
+	if err != nil || release.Version == "" {
+		return "", "", err
+	}
+	if path, err = currentExecutable(); err != nil {
+		return "", "", err
+	}
+	return release.Version, path, fetch(path, release.Version, func() error { return nil })
+}
+
 // available returns the release this agent should install, or an empty one.
 func available(apiURL string) (versionInfo, error) {
 	if !IsRelease(Version) {
@@ -83,13 +106,9 @@ func available(apiURL string) (versionInfo, error) {
 		slog.Debug("Recently updated, skipping check to prevent loop")
 		return versionInfo{}, nil
 	}
-	release, err := latestRelease(apiURL)
-	if err != nil {
+	release, err := newer(apiURL)
+	if err != nil || release.Version == "" {
 		return versionInfo{}, err
-	}
-	// Proper semver comparison — only update if latest > current
-	if release.Version == "unknown" || !IsNewer(release.Version, strings.TrimPrefix(Version, "v")) {
-		return versionInfo{}, nil
 	}
 	execPath, err := currentExecutable()
 	if err != nil {
@@ -102,6 +121,29 @@ func available(apiURL string) (versionInfo, error) {
 	return release, nil
 }
 
+// newer returns the served release if it is newer than this program and signed.
+// The signature is checked again at the installation; here it keeps open
+// terminals from being warned of an update that will not come.
+func newer(apiURL string) (versionInfo, error) {
+	release, err := latestRelease(apiURL)
+	if err != nil {
+		return versionInfo{}, err
+	}
+	// Proper semver comparison — only update if latest > current
+	if release.Version == "unknown" || !IsNewer(release.Version, strings.TrimPrefix(Version, "v")) {
+		return versionInfo{}, nil
+	}
+	if _, err := signedChecksum(release.Version, binaryName()); err != nil {
+		slog.Error("An update is not installed, because it is not from WarnHack or not complete", "version", release.Version, "error", err)
+		return versionInfo{}, err
+	}
+	return release, nil
+}
+
+func binaryName() string {
+	return fmt.Sprintf("warnhack-server-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
+}
+
 // apply downloads and installs a release and restarts the service. Unless
 // forced it gives up with errBusy when work has started in the meantime.
 func apply(release versionInfo, force bool, host Host) error {
@@ -112,15 +154,13 @@ func apply(release versionInfo, force bool, host Host) error {
 	if err != nil {
 		return err
 	}
-	binaryName := fmt.Sprintf("warnhack-server-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
-	slog.Info("Downloading update", "current", Version, "latest", release.Version)
 	ready := func() error {
 		if !force && host.busy() {
 			return errBusy
 		}
 		return nil
 	}
-	if err := downloadAndReplace(execPath, downloadURL+"/"+binaryName, binaryName, release.Version, ready); err != nil {
+	if err := fetch(execPath, release.Version, ready); err != nil {
 		return err
 	}
 	slog.Info("Update applied, restarting...", "from", Version, "to", release.Version)
@@ -130,10 +170,16 @@ func apply(release versionInfo, force bool, host Host) error {
 	return nil
 }
 
+func fetch(execPath, version string, ready func() error) error {
+	slog.Info("Downloading update", "current", Version, "latest", version)
+	name := binaryName()
+	return downloadAndReplace(execPath, downloadURL+"/"+name, name, version, ready)
+}
+
 // downloadAndReplace installs a verified download. ready is asked last, just
 // before the installed binary is touched.
 func downloadAndReplace(execPath, url, binaryName, version string, ready func() error) error {
-	want, err := publishedChecksum(binaryName)
+	want, err := signedChecksum(version, binaryName)
 	if err != nil {
 		return err
 	}
@@ -160,7 +206,7 @@ func downloadAndReplace(execPath, url, binaryName, version string, ready func() 
 		return fmt.Errorf("write binary: %w", err)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return fmt.Errorf("checksum mismatch for %s: got %s, published %s", binaryName, got, want)
+		return fmt.Errorf("checksum mismatch for %s: got %s, signed %s", binaryName, got, want)
 	}
 	if err := tmpFile.Chmod(0755); err != nil {
 		return fmt.Errorf("chmod: %w", err)
@@ -238,7 +284,7 @@ func checkRuns(path, version string) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
 	if errors.Is(err, fs.ErrPermission) {
-		return nil // downloaded to a noexec filesystem; the checksum has to do
+		return nil // downloaded to a noexec filesystem; the signed list says which version it is
 	}
 	if err != nil {
 		return fmt.Errorf("the downloaded binary does not run: %w", err)
@@ -249,28 +295,43 @@ func checkRuns(path, version string) error {
 	return nil
 }
 
-// publishedChecksum looks the binary up in the checksum list the build publishes.
-func publishedChecksum(binaryName string) (string, error) {
-	body, err := get(downloadURL+"/checksums.txt", 15*time.Second)
+// signedChecksum returns the checksum of a program from the list of a release.
+// The list has to be signed, and for exactly this version: otherwise the server
+// could announce a new version and hand out an old one.
+func signedChecksum(version, binaryName string) (string, error) {
+	list, err := getSmall(relsig.ListName)
 	if err != nil {
-		return "", fmt.Errorf("checksums: %w", err)
+		return "", err
+	}
+	signature, err := getSmall(relsig.SignatureName)
+	if err != nil {
+		return "", err
+	}
+	release, err := relsig.Verify(list, signature, releaseKeys)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", relsig.ListName, err)
+	}
+	if release.Version != version {
+		return "", fmt.Errorf("version %s was announced, but %s is signed", version, release.Version)
+	}
+	sum, ok := release.Files[binaryName]
+	if !ok {
+		return "", fmt.Errorf("no signed checksum for %s", binaryName)
+	}
+	return sum, nil
+}
+
+func getSmall(name string) ([]byte, error) {
+	body, err := get(downloadURL+"/"+name, 15*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	defer body.Close()
 	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("checksums: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	return findChecksum(string(raw), binaryName)
-}
-
-func findChecksum(list, binaryName string) (string, error) {
-	for _, line := range strings.Split(list, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == binaryName && len(f[0]) == sha256.Size*2 {
-			return strings.ToLower(f[0]), nil
-		}
-	}
-	return "", fmt.Errorf("no published checksum for %s", binaryName)
+	return raw, nil
 }
 
 func get(url string, timeout time.Duration) (io.ReadCloser, error) {
@@ -319,9 +380,18 @@ func restartService() {
 	}
 }
 
+// RestartRunning restarts the service after Install, if it runs.
+func RestartRunning() error {
+	if out, err := exec.Command("systemctl", "try-restart", "warnhack-server-agent").CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // StartPeriodicCheck looks for updates at the specified interval and installs
-// them once nothing is running that a restart would end (see defer.go).
-func StartPeriodicCheck(apiURL string, intervalHours int, host Host) {
+// them once nothing is running that a restart would end (see defer.go). With
+// automatic off it only writes to the log that there is one.
+func StartPeriodicCheck(apiURL string, intervalHours int, automatic bool, host Host) {
 	if intervalHours <= 0 {
 		intervalHours = 1
 	}
@@ -332,6 +402,10 @@ func StartPeriodicCheck(apiURL string, intervalHours int, host Host) {
 		now:      time.Now,
 		check:    func() (versionInfo, error) { return available(apiURL) },
 		apply:    func(r versionInfo, force bool) error { return apply(r, force, host) },
+	}
+	if !automatic {
+		slog.Info("Automatic updates are off (AUTO_UPDATE). To install one: sudo warnhack-server-agent --update")
+		s.check = announce(s.check)
 	}
 	go func() {
 		time.Sleep(30 * time.Second)
@@ -356,7 +430,7 @@ func LatestVersion(apiURL string) (string, error) {
 }
 
 func latestRelease(apiURL string) (versionInfo, error) {
-	checkURL := versionURL
+	checkURL := downloadURL + "/version"
 	if apiURL != "" && !strings.Contains(apiURL, "github") {
 		checkURL = strings.TrimRight(apiURL, "/") + "/version"
 	}

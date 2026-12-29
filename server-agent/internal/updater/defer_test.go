@@ -156,7 +156,7 @@ func TestUpdateRetries(t *testing.T) {
 // The real installation path: automatic gives way to work, a request does not.
 func TestApplyBusyAndOverride(t *testing.T) {
 	p := installed(t)
-	serve(t, script("2.0.0"), "")
+	publish(t, "2.0.0", script("2.0.0"), "")
 	restarts, warnings := 0, 0
 	oldRestart, oldExec, oldMarker := restart, currentExecutable, lastUpdateFile
 	restart = func() { restarts++ }

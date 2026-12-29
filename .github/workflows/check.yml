@@ -3,6 +3,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '23 5 * * 1' # new holes become known without a change here
+  workflow_call: # from release.yml
 permissions:
   contents: read
 jobs:
@@ -17,10 +20,10 @@ jobs:
       run:
         working-directory: ${{ matrix.agent }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: ${{ matrix.agent }}/go.mod
           cache-dependency-path: ${{ matrix.agent }}/go.sum
@@ -29,3 +32,8 @@ jobs:
       - run: go test ./...
       - if: matrix.agent == 'windows-agent'
         run: GOOS=windows go build ./...
+      # Known holes in Go and the libraries that this code really calls.
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: '"$(go env GOPATH)/bin/govulncheck" ./...'
+        env:
+          GOOS: ${{ matrix.agent == 'windows-agent' && 'windows' || 'linux' }}

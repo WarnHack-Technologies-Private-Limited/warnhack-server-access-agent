@@ -35,7 +35,8 @@ The token is good for ten minutes. The script puts everything in your home folde
 | `~/Library/LaunchAgents/com.warnhack.local-agent.plist` | Start on macOS |
 
 It also adds `~/.warnhack/bin` to the `PATH` in your shell's settings. On Linux it turns on "linger", so that the agent
-also runs while you are signed out. The script does not check a checksum; you can
+also runs while you are signed out. The script checks the checksum of the program, and the signature if `minisign` or OpenSSL 3 is
+there. macOS has neither by itself; the script then says that it did not check the signature. You can
 [do that yourself](verify-and-build.md#check-a-download).
 
 Is it running?
@@ -57,7 +58,15 @@ Remove-Item Env:ENROLL_TOKEN
 .\warnhack-local-agent-windows-amd64.exe
 ```
 
-After an update, close the program and start it again: it cannot restart itself on Windows.
+It does not update itself on Windows, but writes to its output that there is a new version. Then close it, and in the
+folder with the program run:
+
+```powershell
+.\warnhack-local-agent-windows-amd64.exe --update
+.\warnhack-local-agent-windows-amd64.exe
+```
+
+This has not been tried on a Windows PC either.
 
 ## Uninstall
 

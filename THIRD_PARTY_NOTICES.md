@@ -13,8 +13,8 @@ It is made by `scripts/third-party-notices.sh` from the modules that are really 
 | github.com/shirou/gopsutil/v3 | v3.24.5 | server-agent |
 | github.com/tklauser/go-sysconf | v0.3.12 | server-agent |
 | github.com/tklauser/numcpus | v0.6.1 | server-agent |
-| golang.org/x/crypto | v0.62.0 | local-agent |
-| golang.org/x/sys | v0.51.0 | server-agent, windows-agent |
+| golang.org/x/crypto | v0.62.0 | local-agent, server-agent |
+| golang.org/x/sys | v0.51.0 | local-agent, server-agent, windows-agent |
 | Go standard library and runtime | The version used to build | all |
 
 ## github.com/creack/pty v1.1.24

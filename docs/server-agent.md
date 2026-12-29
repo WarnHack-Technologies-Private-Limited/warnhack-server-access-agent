@@ -15,8 +15,10 @@ curl -fsSL "https://terminalapi.warnhack.com/install/server-agent?token=YOUR_TOK
 
 The token is good for one hour and for one server. The script:
 
-1. Downloads the program to `/usr/local/bin/warnhack-server-agent`. It does not check a checksum; you can
-   [do that yourself](verify-and-build.md#check-a-download).
+1. Downloads the program and checks its checksum, and the signature if `minisign` or OpenSSL 3 is there. If something is
+   wrong, it stops and installs nothing. If it cannot check the signature, it says so and goes on. The program becomes
+   `/usr/local/bin/warnhack-server-agent`. The script comes from the same server as the program; to be independent of it,
+   [check by hand](verify-and-build.md#check-a-download).
 2. Creates the folders `/etc/warnhack/server-agent` and `/var/log/warnhack/server-agent`.
 3. Creates and enables the service `/etc/systemd/system/warnhack-server-agent.service`, which runs as root.
 4. Registers the server with WarnHack and starts the service.
@@ -33,7 +35,10 @@ sudo systemctl status warnhack-server-agent
 sudo tail -f /var/log/warnhack/server-agent/server-agent.log
 sudo systemctl restart warnhack-server-agent      # closes open terminals
 warnhack-server-agent --version
+sudo warnhack-server-agent --update               # newer version now, closes open terminals
 ```
+
+It updates itself, unless you [turn that off](configuration.md#turn-automatic-updates-off).
 
 The log goes to that file. `journalctl` shows only when the service was started and stopped.
 

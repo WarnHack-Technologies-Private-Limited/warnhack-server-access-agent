@@ -1,0 +1,59 @@
+# A tag such as v4.38.0 makes a draft of a release with the programs, checksums.txt and its signature.
+# A person reads the draft and publishes it.
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Holds the key. Its rules on GitHub should ask a maintainer first, and allow only tags "v*".
+    environment: release
+    permissions:
+      contents: write # to make the release
+      id-token: write # for the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: server-agent/go.mod
+          cache: false # nothing from other runs goes into a release
+      - name: Only from main, and with an entry in the changelog
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This commit is not on main"; exit 1; }
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## $version " 'index($0, "## ") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
+      - name: Build
+        run: ./scripts/build.sh "${GITHUB_REF_NAME#v}"
+      # Fails without the secret, and with one whose public key the agents do not know.
+      - name: Sign
+        working-directory: server-agent
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: go run ./cmd/release-sign sign ../dist
+      - name: Check the signature with the agents
+        working-directory: dist
+        run: |
+          for file in warnhack-*; do
+            ./warnhack-server-agent-linux-amd64 --verify "$file"
+            ./warnhack-local-agent-linux-amd64 --verify "$file"
+          done
+      # Says on which commit and by which workflow the programs were built.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/warnhack-*
+      - name: Draft of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*

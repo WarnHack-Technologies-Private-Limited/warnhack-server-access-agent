@@ -174,3 +174,42 @@ func TestOriginOfSettings(t *testing.T) {
 		}
 	}
 }
+
+// Turned off once, it stays off: also without the variable, and after the agent
+// saved its settings. Agents from before the setting existed keep updating.
+func TestAutoUpdateIsRemembered(t *testing.T) {
+	old := configKeyPath
+	configKeyPath = filepath.Join(t.TempDir(), "key")
+	defer func() { configKeyPath = old }()
+	path := filepath.Join(t.TempDir(), "agent.conf")
+	t.Setenv("CONFIG_PATH", path)
+	load := func(value string) *Config {
+		t.Helper()
+		t.Setenv("AUTO_UPDATE", value)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if err := os.WriteFile(path, []byte(`{"agentId":"a","updateIntervalHours":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !load("").AutoUpdate {
+		t.Error("an older agent stopped updating")
+	}
+	if err := load("False").SaveRegistration("a", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if load("").AutoUpdate {
+		t.Error("on again without the variable")
+	}
+	for _, s := range load("").Settings() {
+		if s.Name == "AUTO_UPDATE" && (s.Value != "false" || s.Origin != "saved") {
+			t.Errorf("%+v", s)
+		}
+	}
+	if !load("true").AutoUpdate || load("flase").AutoUpdate {
+		t.Error("the variable does not win")
+	}
+}

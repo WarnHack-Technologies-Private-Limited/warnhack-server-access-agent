@@ -15,7 +15,7 @@ It runs as a systemd service with the user `root`, and refuses to start as anybo
 | Read `/proc`, memory, disk and load | Health figures | Less often with `METRICS_INTERVAL_SEC`, not off |
 | Read `/etc/ssh/ssh_host_*_key.pub` | To recognize the server at registration. These are public keys | No |
 | Write to `/etc/warnhack`, `/var/log/warnhack` and `/run/warnhack` | Credentials, log, process number, scripts for shells | No |
-| Replace `/usr/local/bin/warnhack-server-agent` and restart its service | Updates | Only with [your own build](verify-and-build.md#build-it-yourself) |
+| Replace `/usr/local/bin/warnhack-server-agent` and restart its service | Updates, only signed ones | [`AUTO_UPDATE=false`](configuration.md#turn-automatic-updates-off) |
 | Connect to the internet | [All of these](data.md#every-address) | With your firewall |
 | Listen on port 9443 | Direct mode, off by default | With your firewall. See [the direct listener](security-model.md#the-direct-listener) |
 
@@ -53,8 +53,9 @@ What this does and does not do:
 - The file manager stays inside the folders. Links that lead out are refused
   ([tests](../server-agent/internal/fileops/place_test.go)). It has the rights of `deploy`, and new files belong to
   `deploy` ([tests](../server-agent/internal/fileops/identity_test.go)). To change system files, use `sudo` in a terminal.
-- It limits people and AI tools. It does not hold against a taken over WarnHack server, because
-  [updates](security-model.md#the-warnhack-server-is-taken-over) replace the agent itself.
+- It limits people and AI tools. A taken over WarnHack server cannot get around it with an update of its own making,
+  because [updates have to be signed](how-it-works.md#the-signature) with a key that is not on that server. Whoever has
+  that key can.
 - To go back, set `RUN_AS_USER=root`. Removing the line is not enough, see
   [how settings are saved](configuration.md#how-settings-are-saved).
 
@@ -87,11 +88,11 @@ It runs as you, never as root, and needs no special rights.
 | Connect to WarnHack | Enrolment, relay, updates, asking if a session is still allowed | No |
 | Write to `~/.warnhack` | Program, key, log | No |
 | Start with your computer | systemd user service or launchd | Yes, disable the service |
-| Replace its own program | Updates | Only with [your own build](verify-and-build.md#build-it-yourself) |
+| Replace its own program | Updates, only signed ones | [`AUTO_UPDATE=false`](configuration.md#turn-automatic-updates-off) |
 
 It has no function that runs a program or reads a file on your computer for a website or for WarnHack. File transfers go
-between your browser and the server. But updates replace the program, so the trust in WarnHack's server is the same as
-for any program that updates itself.
+between your browser and the server. But updates replace the program, so you trust whoever holds WarnHack's signing key, as
+with any program that updates itself.
 
 On Linux the installer also turns on "linger", so that the service runs while you are signed out. Turn it off with
 `loginctl disable-linger`, if nothing else of yours needs it.

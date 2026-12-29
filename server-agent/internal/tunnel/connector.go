@@ -1582,6 +1582,11 @@ func (c *Connector) handleUpdateNow() {
 	case !updater.IsNewer(latest, current):
 		report["status"] = "up-to-date"
 		report["latest"] = latest
+	case !c.cfg.AutoUpdate:
+		// The owner of the server decides, also about an update WarnHack asks for.
+		report["status"] = "skipped"
+		report["latest"] = latest
+		report["message"] = "automatic updates are turned off on this server (AUTO_UPDATE)"
 	default:
 		report["status"] = "updating"
 		report["latest"] = latest
