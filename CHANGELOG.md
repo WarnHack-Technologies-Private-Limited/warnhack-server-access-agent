@@ -4,6 +4,11 @@ Changes that matter to people who run the agents. The three agents share one ver
 
 This repository begins with 4.37.0. Earlier versions were developed elsewhere and are not described here.
 
+## 4.38.1 (29 December 2026)
+
+- The agents work as before. This is the first update that agents of version 4.38.0 install only because it is signed
+- Links in the text of a release on GitHub work now
+
 ## 4.38.0 (29 December 2026)
 
 **Server agent and local agent**
