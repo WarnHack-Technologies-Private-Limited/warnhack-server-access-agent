@@ -4,7 +4,7 @@ Changes that matter to people who run the agents. The three agents share one ver
 
 This repository begins with 4.37.0. Earlier versions were developed elsewhere and are not described here.
 
-## 4.38.0 (not published yet)
+## 4.38.0 (29 December 2026)
 
 **Server agent and local agent**
 
