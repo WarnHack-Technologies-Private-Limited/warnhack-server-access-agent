@@ -10,6 +10,8 @@
 //	warnhack-local-agent --enroll       # Enroll with gateway (one-time setup)
 //	warnhack-local-agent --uninstall    # Deregister and remove all local files
 //	warnhack-local-agent --version      # Show version
+//	warnhack-local-agent --update       # Install a newer version now
+//	warnhack-local-agent --verify FILE  # Check that a downloaded program is from WarnHack
 package main
 
 import (
@@ -19,6 +21,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,6 +36,7 @@ import (
 
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/auth"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/config"
+	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/relsig"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/server"
 	tlscert "github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/tls"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/local-agent/internal/updater"
@@ -40,15 +44,56 @@ import (
 
 var Version = "dev"
 
+// update installs a newer version by hand. It works the same whether automatic
+// updates are on or off.
+func update(w io.Writer) error {
+	updater.Version = Version
+	version, path, err := updater.Install()
+	if err != nil {
+		return err
+	}
+	if version == "" {
+		fmt.Fprintf(w, "Version %s is the newest\n", Version)
+		return nil
+	}
+	fmt.Fprintf(w, "Version %s is installed as %s, instead of %s\n", version, path, Version)
+	if err := updater.RestartRunning(); err != nil {
+		fmt.Fprintf(w, "The agent was not restarted: %v. Close it and start it again to use the new version\n", err)
+		return nil
+	}
+	fmt.Fprintln(w, "The agent was restarted")
+	return nil
+}
+
 func main() {
 	useTLS := flag.Bool("tls", false, "Enable WSS with auto-generated self-signed cert")
 	showVersion := flag.Bool("version", false, "Show version")
 	doEnroll := flag.Bool("enroll", false, "Enroll with gateway using ENROLL_TOKEN env var")
 	doUninstall := flag.Bool("uninstall", false, "Deregister from gateway and remove all local files")
+	doUpdate := flag.Bool("update", false, "Install a newer version now, if there is one, and restart the agent")
+	verify := flag.String("verify", "", "Check that a downloaded `file` is from WarnHack. Needs checksums.txt and checksums.txt.minisig next to it")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("warnhack-local-agent %s\n", Version)
+		os.Exit(0)
+	}
+
+	if *verify != "" {
+		release, err := relsig.VerifyFile(*verify, relsig.Keys)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "NOT verified:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Good: %s is from WarnHack, version %s\n", *verify, release.Version)
+		os.Exit(0)
+	}
+
+	if *doUpdate {
+		if err := update(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "Not updated:", err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 
@@ -140,7 +185,7 @@ func main() {
 	fmt.Printf("\n  ⚡ Local Agent ready at %s://%s\n\n", protocol, addr)
 
 	// Start auto-update checker (checks every hour)
-	updater.StartPeriodicCheck(updater.Host{Busy: srv.Busy, Warn: srv.Notify})
+	updater.StartPeriodicCheck(cfg.AutoUpdate, updater.Host{Busy: srv.Busy, Warn: srv.Notify})
 
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

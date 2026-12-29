@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // Config holds local agent settings.
@@ -33,6 +34,9 @@ type Config struct {
 	// Security
 	MaxSessionsPerMinute  int
 	MaxConcurrentSessions int
+
+	// AutoUpdate installs new versions. Off: only --update does.
+	AutoUpdate bool
 
 	// Logging
 	LogLevel string
@@ -63,6 +67,7 @@ func Load() *Config {
 		UseTLS:                os.Getenv("USE_TLS") == "1",
 		MaxSessionsPerMinute:  10,
 		MaxConcurrentSessions: 5,
+		AutoUpdate:            true,
 		LogLevel:              "info",
 		LogPath:               filepath.Join(logDir, "local-agent.log"),
 		ConfigDir:             configDir,
@@ -87,6 +92,7 @@ func Load() *Config {
 			cfg.MaxConcurrentSessions = n
 		}
 	}
+	envSwitch("AUTO_UPDATE", &cfg.AutoUpdate)
 	if v := os.Getenv("LOG_LEVEL"); v != "" {
 		cfg.LogLevel = v
 	}
@@ -175,4 +181,13 @@ func expandHome(path string) string {
 		return home + path[1:]
 	}
 	return path
+}
+
+// envSwitch is for something that is on unless somebody turns it off. Whatever
+// does not clearly say "on" turns it off: with a typing error, the wish not to
+// have it counts.
+func envSwitch(key string, target *bool) {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv(key))); v != "" {
+		*target = v == "1" || v == "true" || v == "yes" || v == "on"
+	}
 }

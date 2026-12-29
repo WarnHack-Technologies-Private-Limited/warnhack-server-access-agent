@@ -16,7 +16,7 @@ marked, and you cannot check them here. We do not claim that the agents were aud
 
 | Who | Can do | Can read |
 |---|---|---|
-| WarnHack server | Open root shells, run commands, read and write every file through the server agent. Replace the agents through updates. Open and close the direct listener | Terminals in Cloud mode and through the relay, files that pass through it, commands typed in terminals, health figures |
+| WarnHack server | Open root shells, run commands, read and write every file through the server agent. Hold back updates of the agents, but not make its own. Open and close the direct listener | Terminals in Cloud mode and through the relay, files that pass through it, commands typed in terminals, health figures |
 | WarnHack relay for remote desktop | Pass on, change or add keyboard and mouse input during a session | The picture, the input and the clipboard text of the session |
 | Somebody with access to a server in WarnHack | What the terminal's user can do. That is root by default | The same |
 | An AI tool with an API key | Run commands as the same user. Limits and questions are up to the WarnHack server | Output of its commands |
@@ -40,17 +40,28 @@ What does **not** help:
 
 - **Signatures on commands.** The agent checks them ([`cmdverify.go`](../server-agent/internal/security/cmdverify.go)),
   but it is the server that makes them.
-- **Checksums of updates.** The program and the checksum list come from the same place. An attacker who controls it can
-  hand out a changed program with a matching checksum. Signed updates do not exist yet.
+- **Checks in the install scripts.** The scripts come from the same server, so an attacker can take the checks out. This
+  is about new installs. To be independent of it, [check by hand](verify-and-build.md#check-a-download).
 - **Blocked commands and approvals.** The server decides about both.
 
 What does help:
 
-- [`RUN_AS_USER` and `FILE_ALLOWED_DIRS`](permissions.md#limit-the-server-agent) limit shells, commands and files. But an
-  update runs as root, so they hold only if the program cannot be replaced.
+- **Signed updates.** The agents install only what is signed with a key they know, and that key is not on the server
+  ([how](how-it-works.md#the-signature)). So the attacker cannot replace the agents through an update. They can hold back
+  new versions, which the agents do not notice. And where terminals are root shells, they do not need an update.
+- [`RUN_AS_USER` and `FILE_ALLOWED_DIRS`](permissions.md#limit-the-server-agent) limit shells, commands and files. An
+  update can no longer be used to get around them, unless the attacker also has the signing key.
+- [`AUTO_UPDATE=false`](configuration.md#turn-automatic-updates-off), if you want to decide about each version yourself.
 - [Your own build](verify-and-build.md#build-it-yourself) with the version `dev` never updates itself. Then you have to
   build and install new versions yourself, also when they close a hole.
 - Stopping the agent: `sudo systemctl stop warnhack-server-agent`.
+
+### The signing key is stolen
+
+Whoever has it still needs a way to hand out the program, such as WarnHack's server. With both, they can replace every
+agent that updates itself, with root rights on Linux servers. The same is true for somebody who can change the code or
+the release process at WarnHack. The agents know a second key, kept offline. With it WarnHack can publish a version that
+no longer accepts the first. It helps the agents that get it before the attacker's.
 
 ### Somebody takes over a WarnHack account
 
@@ -138,8 +149,9 @@ hook off, and can write false entries.
 
 ## Known weak points
 
-1. Updates are not signed.
-2. The install scripts do not check a checksum at all.
+1. Agents do not notice when updates are held back.
+2. The first install trusts WarnHack's server: the install script, which checks the program, comes from there. It says so
+   when it cannot check the signature, and goes on with the checksum. On Windows it never checks the signature.
 3. The server agent runs as root by default, and so do the shells it opens.
 4. Cloud mode, the relay and remote desktop are not encrypted from end to end.
 5. The local agent connects over SSH without checking the host key if WarnHack sent no fingerprint.

@@ -4,6 +4,23 @@ Changes that matter to people who run the agents. The three agents share one ver
 
 This repository begins with 4.37.0. Earlier versions were developed elsewhere and are not described here.
 
+## 4.38.0 (29 December 2026)
+
+**Server agent and local agent**
+
+- Updates are signed. An agent installs a new version only if its list of checksums was signed by WarnHack for that version.
+  [How it works](docs/how-it-works.md#the-signature)
+- `AUTO_UPDATE=false` [turns automatic updates off](docs/configuration.md#turn-automatic-updates-off)
+- `--update` installs a new version by hand, `--verify` checks a program you downloaded
+- The install scripts check what they download. The one for Windows checks the checksum only
+- The local agent on Windows never managed to update itself, although the documents said so. It now tells you that there
+  is a new version, and `--update` installs it. Not tried on a Windows PC
+
+**This repository**
+
+- A tag builds the programs here, signs them and records from which commit they were made
+- Known holes in Go and the libraries are looked for with each change and every week
+
 ## 4.37.0 (25 December 2026)
 
 What the agents do in this version.

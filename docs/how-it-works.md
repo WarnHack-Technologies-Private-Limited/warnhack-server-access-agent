@@ -111,9 +111,12 @@ The server agent and the local agent update themselves ([server](../server-agent
    asks 30 seconds after each start.
 2. If it is newer, wait until no terminal, command or file transfer is active, but for 24 hours at most. Open terminals
    get a warning 5 minutes before. A release marked as urgent waits only for those 5 minutes.
-3. Download the program and `checksums.txt`. Compare the SHA-256 checksum.
-4. Start the new program once with `--version`, to see that it runs and is the right version.
-5. Replace the old program and restart.
+3. Before that, and again before the download: get `checksums.txt` and its signature, `checksums.txt.minisig`. Go on only
+   if the signature was made with one of the [keys in the agent](../server-agent/internal/relsig/keys.go), and the signed
+   list is for exactly the version from step 1.
+4. Download the program and compare its SHA-256 checksum with the signed list.
+5. Start the new program once with `--version`, to see that it runs and is the right version.
+6. Replace the old program and restart.
 
 The server agent also keeps the old program. If the new one starts three times without a stable connection, or has none
 after 15 minutes, it puts the old one back ([`rollback.go`](../server-agent/internal/updater/rollback.go)).
@@ -121,7 +124,22 @@ after 15 minutes, it puts the old one back ([`rollback.go`](../server-agent/inte
 An administrator of WarnHack can ask all agents to look for an update right away. The server agent then does not wait
 for open terminals.
 
-**The weak point:** the program and the checksum come from the same server. This finds a damaged download, not a
-replaced one. Updates are not signed yet.
+With [`AUTO_UPDATE=false`](configuration.md#turn-automatic-updates-off) the agents do none of this, also not when asked.
+They only write to their log that there is a new version.
 
-The Windows agent does not update itself: [update the Windows agent](windows-agent.md#update).
+### The signature
+
+The program and the checksum come from the same server, so a checksum alone finds a damaged download, not a replaced one.
+That is what the signature is for ([`relsig.go`](../server-agent/internal/relsig/relsig.go)):
+
+- The private key is not on the server that hands out the programs. Somebody who takes over only that server cannot make
+  an update that the agents accept.
+- The version is in the signed list, so an old release cannot be handed out as a new one.
+- If the signature is missing or wrong, or the program was built without a key, nothing is installed. The agent keeps
+  running and writes an error to its log.
+- Agents before 4.38.0 do not check signatures. For them, the update to a version that does is one more without.
+
+What it does not do is in the [security model](security-model.md#the-warnhack-server-is-taken-over).
+
+The Windows agent does not update itself: [update the Windows agent](windows-agent.md#update). Neither does the local
+agent on Windows: it writes to its log that there is a new version, see [local agent](local-agent.md#windows).

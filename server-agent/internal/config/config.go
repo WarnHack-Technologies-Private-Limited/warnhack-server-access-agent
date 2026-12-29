@@ -52,6 +52,7 @@ type Config struct {
 	// Auto-update
 	UpdateCheckURL      string `json:"updateCheckUrl"`      // Where to ask for the current version. Empty: WarnHack
 	UpdateIntervalHours int    `json:"updateIntervalHours"` // How often to check
+	AutoUpdate          bool   `json:"autoUpdate"`          // Off: only --update installs one
 
 	// Direct connectivity
 	DirectListenerEnabled bool   `json:"directListenerEnabled"` // Enable direct listener for local agent connections
@@ -74,6 +75,7 @@ func DefaultConfig() *Config {
 		DefaultRows:           24,
 		MetricsIntervalSec:    5,
 		UpdateIntervalHours:   1,
+		AutoUpdate:            true,
 		ConfigPath:            "/etc/warnhack/server-agent/agent.conf",
 		LogPath:               "/var/log/warnhack/server-agent/server-agent.log",
 		AgentName:             hostname(),
@@ -142,6 +144,7 @@ func (cfg *Config) readEnvironment() {
 	envInt(cfg, "MAX_PER_USER", &cfg.MaxPerUser)
 	envInt(cfg, "METRICS_INTERVAL_SEC", &cfg.MetricsIntervalSec)
 	envInt(cfg, "UPDATE_INTERVAL_HOURS", &cfg.UpdateIntervalHours)
+	envSwitch("AUTO_UPDATE", &cfg.AutoUpdate)
 	envBool(cfg, "DIRECT_LISTENER_ENABLED", &cfg.DirectListenerEnabled)
 	envInt(cfg, "DIRECT_LISTENER_PORT", &cfg.DirectListenerPort)
 	envStr(cfg, "DIRECT_LISTENER_HOST", &cfg.DirectListenerHost)
@@ -158,6 +161,7 @@ func (c *Config) Settings() []Setting {
 		{"RUN_AS_USER", c.RunAsUser, d.RunAsUser},
 		{"MAX_CHANNELS", strconv.Itoa(c.MaxChannels), strconv.Itoa(d.MaxChannels)},
 		{"MAX_PER_USER", strconv.Itoa(c.MaxPerUser), strconv.Itoa(d.MaxPerUser)},
+		{"AUTO_UPDATE", strconv.FormatBool(c.AutoUpdate), strconv.FormatBool(d.AutoUpdate)},
 		{"GATEWAY_URL", c.GatewayURL, d.GatewayURL},
 		{"GATEWAY_CERT_FINGERPRINT", c.GatewayCertFingerprint, d.GatewayCertFingerprint},
 	}
@@ -312,5 +316,14 @@ func envInt(_ *Config, key string, target *int) {
 func envBool(_ *Config, key string, target *bool) {
 	if v := os.Getenv(key); v != "" {
 		*target = v == "1" || v == "true" || v == "yes"
+	}
+}
+
+// envSwitch is for something that is on unless somebody turns it off. Whatever
+// does not clearly say "on" turns it off: with a typing error, the wish not to
+// have it counts.
+func envSwitch(key string, target *bool) {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv(key))); v != "" {
+		*target = v == "1" || v == "true" || v == "yes" || v == "on"
 	}
 }

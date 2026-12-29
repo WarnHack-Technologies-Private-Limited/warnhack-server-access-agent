@@ -76,7 +76,7 @@ version in place:
 $ErrorActionPreference = "Stop"
 $agent = "$env:ProgramData\WarnHack\rdp-agent\warnhack-windows-agent.exe"
 Invoke-WebRequest "https://terminalapi.warnhack.com/download/warnhack-windows-agent-windows-amd64.exe" -OutFile "$agent.new" -UseBasicParsing
-Get-FileHash "$agent.new"      # compare with checksums.txt, see "Verify and build"
+Get-FileHash "$agent.new"      # compare with the signed checksums.txt, see "Verify and build"
 Stop-Service WarnHackWindowsAgent
 Move-Item "$agent.new" $agent -Force
 Start-Service WarnHackWindowsAgent

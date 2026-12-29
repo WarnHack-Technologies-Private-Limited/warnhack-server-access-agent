@@ -21,7 +21,8 @@ There is no reward programme. If you want, we name you when the fix is published
 
 ## Which versions get fixes
 
-Only the newest one. The server agent and the local agent update themselves. The Windows agent has to be
+Only the newest one. The server agent and the local agent update themselves, unless you
+[turned that off](docs/configuration.md#turn-automatic-updates-off). The Windows agent has to be
 [updated by hand](docs/windows-agent.md#update).
 
 ## What belongs here

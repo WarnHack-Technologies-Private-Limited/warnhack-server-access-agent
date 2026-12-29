@@ -22,4 +22,5 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; d
 done
 build windows-agent ./cmd/agent warnhack-windows-agent windows amd64 "-X $MODULE/windows-agent/internal/buildinfo.Version=$VERSION"
 
-(cd dist && sha256sum warnhack-* > checksums.txt)
+# The version is part of what gets signed for a release (server-agent/cmd/release-sign).
+(cd dist && rm -f checksums.txt.minisig && { echo "# warnhack-agents $VERSION"; sha256sum warnhack-*; } > checksums.txt)

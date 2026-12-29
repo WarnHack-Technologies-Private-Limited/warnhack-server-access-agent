@@ -119,6 +119,22 @@ func (s *scheduler) step() time.Duration {
 	return s.interval
 }
 
+// announce makes a check that finds nothing to install, but writes each new
+// version to the log once. An urgent release is no exception: who turned
+// automatic updates off decides about every one of them.
+func announce(check func() (versionInfo, error)) func() (versionInfo, error) {
+	told := ""
+	return func() (versionInfo, error) {
+		release, err := check()
+		if err == nil && release.Version != "" && release.Version != told {
+			told = release.Version
+			slog.Warn("A new version is available. It is not installed automatically. To install it: sudo warnhack-server-agent --update",
+				"version", release.Version, "urgent", release.Urgent)
+		}
+		return versionInfo{}, err
+	}
+}
+
 // unitHasOtherProcesses reports whether anything besides this process runs in
 // the agent's systemd unit: a restart also ends what was left in the background,
 // such as a tmux server or a job started from a terminal that is closed by now.

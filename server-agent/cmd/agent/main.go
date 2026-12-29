@@ -6,6 +6,8 @@
 //	warnhack-agent --register         # Register with gateway
 //	warnhack-agent --version          # Show version
 //	warnhack-agent --status           # Show agent status
+//	warnhack-agent --update           # Install a newer version now
+//	warnhack-agent --verify <file>    # Check that a downloaded program is from WarnHack
 package main
 
 import (
@@ -32,6 +34,7 @@ import (
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/direct"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/metrics"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/pty"
+	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/relsig"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/runtimedir"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/security"
 	"github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/server-agent/internal/tunnel"
@@ -132,16 +135,62 @@ func isAgentProcess(pid int) bool {
 	return strings.Contains(filepath.Base(arg0), "warnhack")
 }
 
+// update installs a newer version by hand. It works the same whether automatic
+// updates are on or off.
+func update(w io.Writer) error {
+	if os.Geteuid() != 0 {
+		return errors.New("this needs root: sudo warnhack-server-agent --update")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	version, path, err := updater.Install(cfg.UpdateCheckURL)
+	if err != nil {
+		return err
+	}
+	if version == "" {
+		fmt.Fprintf(w, "Version %s is the newest\n", updater.Version)
+		return nil
+	}
+	fmt.Fprintf(w, "Version %s is installed as %s, instead of %s. The agent restarts now, which closes terminals opened through WarnHack\n",
+		version, path, updater.Version)
+	if err := updater.RestartRunning(); err != nil {
+		return fmt.Errorf("the new version is installed, but the agent did not restart: %w", err)
+	}
+	return nil
+}
+
 func main() {
 	// ─── CLI Flags ──────────────────────────────────────────
 	doRegister := flag.Bool("register", false, "Register this agent with the gateway")
 	showVersion := flag.Bool("version", false, "Show agent version")
 	showStatus := flag.Bool("status", false, "Show agent status")
 	doUninstall := flag.Bool("uninstall", false, "Uninstall agent: deregister, stop service, remove all files")
+	doUpdate := flag.Bool("update", false, "Install a newer version now, if there is one, and restart the agent")
+	verify := flag.String("verify", "", "Check that a downloaded `file` is from WarnHack. Needs checksums.txt and checksums.txt.minisig next to it")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("warnhack-agent %s (%s/%s)\n", updater.Version, runtime.GOOS, runtime.GOARCH)
+		os.Exit(0)
+	}
+
+	if *verify != "" {
+		release, err := relsig.VerifyFile(*verify, relsig.Keys)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "NOT verified:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Good: %s is from WarnHack, version %s\n", *verify, release.Version)
+		os.Exit(0)
+	}
+
+	if *doUpdate {
+		if err := update(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "Not updated:", err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 
@@ -362,7 +411,7 @@ func main() {
 		Warn: spawner.Notify,
 	}
 	connector.SetUpdateHost(updateHost)
-	updater.StartPeriodicCheck(cfg.UpdateCheckURL, cfg.UpdateIntervalHours, updateHost)
+	updater.StartPeriodicCheck(cfg.UpdateCheckURL, cfg.UpdateIntervalHours, cfg.AutoUpdate, updateHost)
 
 	// ─── Graceful shutdown ──────────────────────────────────
 	ctx, cancel := context.WithCancel(context.Background())

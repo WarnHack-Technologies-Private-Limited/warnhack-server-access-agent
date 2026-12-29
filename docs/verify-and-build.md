@@ -2,15 +2,17 @@
 
 ## What you can check today
 
-- That the program you downloaded is the one WarnHack published, not a damaged one. The checksum comes from the same
-  server as the program, so this does **not** prove that the server was not taken over.
+- **That a program is from WarnHack**, from version 4.38.0 on, by its signature. A checksum alone does not prove this: it
+  comes from the same server as the program, so it finds a damaged file, not a replaced one.
 - That the code here does what it says: read it, and build your own program.
+- **That a program from the [GitHub releases](https://github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/releases)
+  was built from this code**, for releases that have programs attached: with the [attestation](#programs-from-github).
 
-What you cannot check yet:
+What you cannot check:
 
-- **A signature.** There is none.
-- **That the published program was built from this code.** We have not published the way the current ones were built, and
-  this repository was made after them. Do not expect your build to have the same checksum.
+- **That the programs from `terminalapi.warnhack.com` were built from this code.** They are signed, but built from
+  WarnHack's private project, of which this repository is an export. Do not expect your build, or the ones on GitHub, to
+  have the same checksum.
 
 ## Check a download
 
@@ -23,17 +25,46 @@ Programs and their checksums are at `https://terminalapi.warnhack.com/download/`
 | `warnhack-local-agent-darwin-amd64`, `-darwin-arm64` | Your computer with macOS |
 | `warnhack-local-agent-windows-amd64.exe`, `warnhack-windows-agent-windows-amd64.exe` | Windows |
 
-On Linux:
+Get the program and both lists into one folder, and do not rename them:
 
 ```bash
 curl -fsSLO https://terminalapi.warnhack.com/download/warnhack-server-agent-linux-amd64
 curl -fsSLO https://terminalapi.warnhack.com/download/checksums.txt
-sha256sum --check --ignore-missing checksums.txt
+curl -fsSLO https://terminalapi.warnhack.com/download/checksums.txt.minisig
+```
+
+**With an agent that is installed already**, version 4.38.0 or later. This does both steps below, for all programs:
+
+```bash
+warnhack-server-agent --verify warnhack-server-agent-linux-amd64
+```
+
+**With [minisign](https://jedisct1.github.io/minisign/)**, if you have no agent yet. Take the first key from
+[`keys.go`](../server-agent/internal/relsig/keys.go) here on GitHub, not from the server you want to check. If minisign
+names another key, try the second one.
+
+```bash
+minisign -Vm checksums.txt -P "KEY_FROM_KEYS_GO"      # the list is from WarnHack, and for which version
+sha256sum --check --ignore-missing checksums.txt      # the program is the one in the list
 ```
 
 On macOS use `shasum -a 256 <file>`, on Windows `Get-FileHash <file>`, and compare with the line in `checksums.txt`.
 
-A server agent that is already installed:
+Do not start a program you want to check in order to let it check itself.
+
+### Programs from GitHub
+
+A release here is built by [`release.yml`](../.github/workflows/release.yml), signed with the same key, and has the same
+three kinds of files. GitHub also records from which commit the programs were built. With the
+[GitHub command line](https://cli.github.com):
+
+```bash
+gh attestation verify warnhack-server-agent-linux-amd64 --repo WarnHack-Technologies-Private-Limited/warnhack-server-access-agent
+```
+
+Release 4.37.0 has no programs attached.
+
+### A server agent that is already installed
 
 ```bash
 sha256sum /usr/local/bin/warnhack-server-agent
@@ -53,9 +84,9 @@ You need Git and Go 1.26.12 or newer. No C compiler is needed. Clone this reposi
 All programs and a `checksums.txt` are then in `dist/`. You can build all of them on one computer, also those for macOS
 and Windows.
 
-**Use the version name `dev`.** A program with this version never updates itself. The same is true for every name that
-is not three numbers. With a name such as `4.0.0`, the server and local agents find a newer version at WarnHack and
-replace your build with the published program.
+**Use the version name `dev`.** A program with this version never updates itself, and `--update` refuses to replace it. The
+same is true for every name that is not three numbers. With a name such as `4.0.0`, the server and local agents find a
+newer version at WarnHack and replace your build with the published program.
 
 Two builds of the same code with the same version name and the same version of Go give the same files. The script leaves
 out paths and times. You can compare your result with that of somebody else.
@@ -105,6 +136,7 @@ a private mount namespace.
 | `server-agent/internal/fileops` | Files |
 | `server-agent/internal/direct` | Direct listener |
 | `server-agent/internal/updater` | Updates and going back |
+| `server-agent/internal/relsig`, `cmd/release-sign` | Signature of a release: checking and making it |
 | `local-agent/internal/server` | Server on `127.0.0.1` for the browser |
 | `local-agent/internal/ssh`, `direct` | The ways to a server |
 | `windows-agent/internal/control` | Connection to WarnHack |

@@ -21,6 +21,8 @@ sudo tail -n 50 /var/log/warnhack/server-agent/server-agent.log
 | `Command signature verification FAILED` | Often a wrong clock. The agent accepts a difference of 5 minutes. Check with `timedatectl` |
 | `per-user session limit reached` | Three terminals for each person. Close one, or raise [`MAX_PER_USER`](configuration.md#server-agent) |
 | `certificate pinning: fingerprint mismatch` | You set `GATEWAY_CERT_FINGERPRINT` and the server's certificate changed. Find out why, then set the new fingerprint. An empty value does not remove it, see [how settings are saved](configuration.md#how-settings-are-saved) |
+| `An update is not installed, because it is not from WarnHack or not complete` | The signature is missing or wrong. The agent keeps its version and looks again after an hour. For some minutes this can happen while a new version is being published. If it stays, please [tell us](../SECURITY.md) |
+| `A new version is available. It is not installed automatically` | You turned [automatic updates](configuration.md#turn-automatic-updates-off) off. Run `sudo warnhack-server-agent --update` |
 | `decrypt config` | `/etc/warnhack/config.key` does not fit `agent.conf`. Remove `agent.conf` and install again |
 
 **A file in `/tmp` is missing.** The service has its own `/tmp`. See [good to know](server-agent.md#good-to-know).

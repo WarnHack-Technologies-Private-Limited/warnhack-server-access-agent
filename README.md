@@ -1,5 +1,7 @@
 # WarnHack server access agent: reach your servers from a browser, without opening ports
 
+[![Check](https://github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/WarnHack-Technologies-Private-Limited/warnhack-server-access-agent/actions/workflows/check.yml)
+
 These are the programs that connect your own machines to [WarnHack Terminal](https://terminal.warnhack.com), a web
 based terminal with an Android app. Install the agent on a Linux server and you can open a shell on it from a browser,
 move files, see its load, and let an AI tool run commands on it. The agent calls out to WarnHack, so the server needs
@@ -26,9 +28,9 @@ output back. More pictures, and the way that does not pass through WarnHack, are
 [how it works](docs/how-it-works.md).
 
 > **Know this before you install.** The server agent runs as root. In Cloud mode the terminal passes through
-> WarnHack's server, which can read it. Whoever controls that server can send commands to your agents. Updates are
-> checked against a checksum list from the same server and are not signed yet. The [security model](docs/security-model.md)
-> says what protects you, and what does not.
+> WarnHack's server, which can read it. Whoever controls that server can send commands to your agents. Updates
+> are installed only if WarnHack signed them, and you can [turn them off](docs/configuration.md#turn-automatic-updates-off).
+> The [security model](docs/security-model.md) says what protects you, and what does not.
 
 ## The three agents
 
@@ -82,7 +84,9 @@ less install.sh
 sudo bash install.sh
 ```
 
-The install scripts do not check a checksum. [Verify and build](docs/verify-and-build.md) shows how to do that by hand.
+The scripts check the checksum of the program and, on Linux and macOS, its signature if `minisign` or OpenSSL 3 is
+there. But the script itself comes from WarnHack's server. [Verify and build](docs/verify-and-build.md) shows how to
+check without it.
 
 ## Uninstall
 
@@ -173,8 +177,9 @@ machine, and [remove it](#uninstall).
 ### Does it update itself?
 
 The server agent and the local agent do. They look for a new version every hour and wait, for 24 hours at most, until
-no terminal is open. There is no setting to turn this off. The Windows agent does not update itself. See
-[updates](docs/how-it-works.md#updates).
+no terminal is open. They install only what WarnHack signed. `AUTO_UPDATE=false`
+[turns it off](docs/configuration.md#turn-automatic-updates-off), for example if you use Ansible. The Windows agent does
+not update itself. See [updates](docs/how-it-works.md#updates).
 
 ### Can an AI delete my server?
 
@@ -192,7 +197,7 @@ for d in server-agent local-agent windows-agent; do (cd "$d" && go vet ./... && 
 ```
 
 Use the version name `dev` for your own builds. A program whose version is three numbers, such as `4.0.0`, replaces
-itself with the published one if that is newer. Details are in [verify and build](docs/verify-and-build.md).
+itself with the published one if that is newer and signed. Details are in [verify and build](docs/verify-and-build.md).
 
 ## Name
 

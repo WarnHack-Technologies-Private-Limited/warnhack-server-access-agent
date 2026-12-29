@@ -1,15 +1,9 @@
 package updater
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,25 +153,6 @@ func TestUpdateRetries(t *testing.T) {
 	}
 }
 
-func serve(t *testing.T, binary, sum string) {
-	t.Helper()
-	name := fmt.Sprintf("warnhack-local-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
-	if sum == "" {
-		h := sha256.Sum256([]byte(binary))
-		sum = hex.EncodeToString(h[:])
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/checksums.txt" {
-			fmt.Fprintf(w, "%s  %s\n", sum, name)
-			return
-		}
-		fmt.Fprint(w, binary)
-	}))
-	old := downloadURL
-	downloadURL = srv.URL
-	t.Cleanup(func() { srv.Close(); downloadURL = old })
-}
-
 func script(version string) string {
 	return "#!/bin/sh\necho warnhack-local-agent " + version + "\n"
 }
@@ -204,12 +179,12 @@ func TestApply(t *testing.T) {
 		"wrong version":  {script("1.9.0"), ""},
 		"does not run":   {"#!/bin/sh\nexit 3\n", ""},
 	} {
-		serve(t, c.body, c.sum)
+		publish(t, "2.0.0", c.body, c.sum)
 		if err := apply(release, true, host); err == nil || installed() != script("1.0.0") {
 			t.Fatalf("%s: err=%v", name, err)
 		}
 	}
-	serve(t, script("2.0.0"), "")
+	publish(t, "2.0.0", script("2.0.0"), "")
 	if err := apply(release, false, host); !errors.Is(err, errBusy) || installed() != script("1.0.0") {
 		t.Fatalf("updated with a terminal open: %v", err)
 	}

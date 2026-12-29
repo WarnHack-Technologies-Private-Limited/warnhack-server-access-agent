@@ -71,7 +71,7 @@ the question ([`connector.go`](../server-agent/internal/tunnel/connector.go)).
 | Commands typed in terminals | WarnHack | After each command | No switch |
 | Address, port and certificate fingerprint of the direct listener | WarnHack | When it connects, only in direct mode | Yes |
 | Session ID, bytes, duration and state of a direct session | WarnHack | Every minute and at the end, only in direct mode | Yes |
-| Question for the newest version, and the download | `terminalapi.warnhack.com`, always | Every hour | Only with your own build |
+| Question for the newest version, and the download | `terminalapi.warnhack.com`, always | Every hour | The download, with `AUTO_UPDATE=false`. The question only with your own build |
 | Outcome of an update that WarnHack asked for | WarnHack | When asked | No |
 
 As with every connection, WarnHack also sees the IP address it comes from.
@@ -95,7 +95,7 @@ not terminal content or commands. It is cut at about 10 MB, and one older part i
 | Enrolment token and host name | WarnHack | Once, when you install it | No |
 | The signed session description, as proof | WarnHack | Every 30 seconds during a session, to ask if it is still allowed | No |
 | Keystrokes, output, files | The server directly, or WarnHack's relay | While you use a Local terminal | Yes, see [the ways](how-it-works.md#local-mode) |
-| Question for the newest version, and the download | `terminalapi.warnhack.com`, always | 5 minutes after the start, then every hour | Only with your own build |
+| Question for the newest version, and the download | `terminalapi.warnhack.com`, always | 5 minutes after the start, then every hour | The download, with `AUTO_UPDATE=false`. The question only with your own build |
 | Agent ID and its key | WarnHack | When you uninstall it, to cancel the enrolment | No |
 
 **SSH passwords and keys.** If you stored them in WarnHack, the WarnHack server decrypts them for a Local terminal and
