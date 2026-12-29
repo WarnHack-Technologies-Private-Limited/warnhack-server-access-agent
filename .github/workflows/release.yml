@@ -33,6 +33,8 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This commit is not on main"; exit 1; }
           version="${GITHUB_REF_NAME#v}"
           awk -v head="## $version " 'index($0, "## ") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
+          # Links to files of this repository do not work on the page of a release.
+          sed -i "s#](docs/#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/#g" notes.md
           grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
       - name: Build
         run: ./scripts/build.sh "${GITHUB_REF_NAME#v}"
