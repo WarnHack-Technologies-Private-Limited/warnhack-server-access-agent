@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -76,14 +77,15 @@ func check(dir string) error {
 	return nil
 }
 
-// Clean removes what a crashed agent left behind. Only for the one running agent.
-func Clean() {
+// Clean removes what a crashed agent left behind, except for the paths to keep.
+// Only for the one running agent.
+func Clean(keep ...string) {
 	if check(standard) != nil {
 		return
 	}
 	entries, _ := os.ReadDir(standard)
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), Prefix) {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), Prefix) && !slices.Contains(keep, filepath.Join(standard, e.Name())) {
 			_ = os.Remove(filepath.Join(standard, e.Name()))
 		}
 	}

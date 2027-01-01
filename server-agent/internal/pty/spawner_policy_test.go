@@ -457,8 +457,8 @@ func TestUpdatePolicyRewritesOnlyThatUsersSessions(t *testing.T) {
 	}
 	defer os.Remove(other)
 
-	s.channels[7001] = &channel{cmd: &exec.Cmd{}, policyPath: own}
-	s.channels[7002] = &channel{cmd: &exec.Cmd{}, policyPath: other}
+	s.channels[7001] = &channel{policyPath: own}
+	s.channels[7002] = &channel{policyPath: other}
 	s.channelUser[7001] = "user-a"
 	s.channelUser[7002] = "user-b"
 
@@ -489,7 +489,7 @@ func TestUpdatePolicyReachesLocalTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(path)
-	s.channels[7003] = &channel{cmd: &exec.Cmd{}, policyPath: path, policyUser: "user-a"}
+	s.channels[7003] = &channel{policyPath: path, policyUser: "user-a"}
 
 	if n := s.UpdatePolicy("user-a", pol(subRule("new-rule"))); n != 1 {
 		t.Fatalf("updated %d sessions, want 1", n)

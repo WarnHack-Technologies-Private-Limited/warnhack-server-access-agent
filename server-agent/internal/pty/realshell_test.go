@@ -180,7 +180,7 @@ func TestCloseChannelEndsTheProcesses(t *testing.T) {
 			if took := time.Since(closed); took > 1500*time.Millisecond {
 				t.Errorf("the shell was killed after %s instead of being hung up", took)
 			}
-			eventually(t, 4*time.Second, "su is gone", func() bool { return !alive(ch.cmd.Process.Pid) })
+			eventually(t, 4*time.Second, "su is gone", func() bool { return !alive(ch.proc.Pid) })
 			eventually(t, 4*time.Second, "reader goroutines are gone", func() bool { return runtime.NumGoroutine() < before })
 		})
 	}

@@ -125,6 +125,16 @@ type Connector struct {
 
 	updateHost updater.Host
 
+	// Set for an update: Run does not connect any more. serving is held while
+	// there is a connection.
+	holding atomic.Bool
+	serving sync.Mutex
+
+	// The current time without the gateway. Only Run's goroutine uses it.
+	outage outage
+	// When the connection loop has to show up again, see watchdog.go.
+	due atomic.Pointer[time.Time]
+
 	// Concurrency slots for non-interactive exec (MCP / AI assistant).
 	execSlots chan struct{}
 }
@@ -184,6 +194,31 @@ func (c *Connector) SetUpdateHost(h updater.Host) { c.updateHost = h }
 // Busy reports whether a command or file transfer is running for the gateway.
 func (c *Connector) Busy() bool { return len(c.execSlots) > 0 || c.fileHandler.Busy() }
 
+// Hold gives up the connection and stays without one, because another version of
+// this program goes on in a moment. It returns once unfinished transfers are cleaned up.
+func (c *Connector) Hold() {
+	c.holding.Store(true)
+	c.mu.Lock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	c.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if c.serving.TryLock() {
+			c.serving.Unlock()
+			return
+		}
+	}
+	slog.Warn("The connection does not end, going on without it")
+}
+
+// Channels and TakeChannels carry over who may do what on the open channels.
+func (c *Connector) Channels() (json.RawMessage, error) { return c.authorizer.Export() }
+
+func (c *Connector) TakeChannels(raw json.RawMessage, exists func(channelID uint32) bool) error {
+	return c.authorizer.Import(raw, exists)
+}
+
 // SetDirectOfferHandler sets the callback for DIRECT_OFFER frames from the gateway.
 func (c *Connector) SetDirectOfferHandler(h DirectOfferHandler) {
 	c.directOfferHandler = h
@@ -207,6 +242,8 @@ func (c *Connector) SetDirectListenerInfo(port int, certFP string) {
 func (c *Connector) Run(ctx context.Context) error {
 	attempt := 0
 	consecutiveAuthFailures := 0
+	c.aliveFor(time.Minute)
+	go c.watch(ctx, 30*time.Second, stuckAfter)
 	for {
 		select {
 		case <-ctx.Done():
@@ -214,11 +251,22 @@ func (c *Connector) Run(ctx context.Context) error {
 		default:
 		}
 
+		if c.holding.Load() {
+			c.aliveFor(time.Hour)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+
 		connStart := time.Now()
+		c.aliveFor(time.Minute)
+		c.serving.Lock()
 		err := c.connectAndServe(ctx)
+		c.serving.Unlock()
+		c.aliveFor(time.Minute)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		c.outage.add(err)
 
 		// The tunnel is down: every open shell is now orphaned until the
 		// gateway resumes it (RESUME_CHANNEL) after we reconnect.
@@ -276,6 +324,7 @@ func (c *Connector) Run(ctx context.Context) error {
 			"retryIn", delay,
 		)
 
+		c.aliveFor(delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -295,6 +344,9 @@ func (c *Connector) connectAndServe(ctx context.Context) error {
 	header.Set("X-Agent-Version", strings.TrimPrefix(updater.Version, "v"))
 	// Tells the gateway to refuse recovery without a signature from now on.
 	header.Set("X-Agent-Key-Proof", "1")
+	if c.outage.active() {
+		header.Set("X-Agent-Last-Outage", c.outage.header())
+	}
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout:  10 * time.Second,
@@ -310,7 +362,11 @@ func (c *Connector) connectAndServe(ctx context.Context) error {
 	conn, resp, err := dialer.DialContext(ctx, wsURL, header)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return fmt.Errorf("websocket dial: HTTP %d: %w", resp.StatusCode, errAuthRejected)
+			return fmt.Errorf("websocket dial: %w: %w", &refusedDial{resp.StatusCode}, errAuthRejected)
+		}
+		if resp != nil {
+			// "bad handshake" is all the library says, also about a proxy's 502.
+			return fmt.Errorf("websocket dial: %w", &refusedDial{resp.StatusCode})
 		}
 		return fmt.Errorf("websocket dial: %w", err)
 	}
@@ -335,7 +391,13 @@ func (c *Connector) connectAndServe(ctx context.Context) error {
 		c.fileHandler.Cleanup()
 	}()
 
-	slog.Info("Connected to gateway", "agentId", c.cfg.AgentID)
+	if o := c.outage; o.active() {
+		slog.Info("Connected to gateway", "agentId", c.cfg.AgentID,
+			"offlineFor", time.Since(o.since).Round(100*time.Millisecond), "cause", o.cause, "failedTries", o.tries, "lastFailure", o.last)
+	} else {
+		slog.Info("Connected to gateway", "agentId", c.cfg.AgentID)
+	}
+	c.outage = outage{}
 
 	ctx2, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
@@ -356,7 +418,9 @@ func (c *Connector) connectAndServe(ctx context.Context) error {
 	// reap, NAT timeout, gateway gone), no PONG arrives, ReadMessage() below
 	// returns an i/o timeout, and the Run() loop reconnects with backoff.
 	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	c.aliveFor(pongWait)
 	conn.SetPongHandler(func(string) error {
+		c.aliveFor(pongWait)
 		return conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
@@ -384,6 +448,7 @@ func (c *Connector) connectAndServe(ctx context.Context) error {
 		}
 		// Any inbound frame proves the link is alive — extend the deadline.
 		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+		c.aliveFor(pongWait)
 
 		// PERF: Fast path for DATA frames — they are NOT signed, so skip
 		// the expensive ParseSignedFrame() attempt entirely.
@@ -1123,97 +1188,74 @@ func parseJWTExpiry(token string) (time.Time, error) {
 	return time.Unix(expUnix, 0), nil
 }
 
-// proactiveTokenRotation schedules a token refresh at 75% of the token's remaining
-// lifetime. On failure, retries with exponential backoff (base 1s, multiplier 2x,
-// max 3 attempts). Exits on context cancellation.
-// The existing reactive rotation in Run remains as fallback.
-func (c *Connector) proactiveTokenRotation(ctx context.Context) {
-	expTime, err := parseJWTExpiry(c.cfg.AgentToken)
+const (
+	// minRenewalWait keeps a token with a short rest of life, or one a wrong
+	// clock takes for short, from being renewed over and over.
+	minRenewalWait = time.Minute
+	// expiredRenewalWait is for a token that looks expired although the gateway
+	// just accepted it: the clock of this server is ahead.
+	expiredRenewalWait = time.Hour
+	renewalRetry       = 30 * time.Second
+	maxRenewalRetry    = 15 * time.Minute
+)
+
+// renewalWait is the time until 75% of the rest of the token's life has passed.
+func renewalWait(token string, now time.Time) (time.Duration, error) {
+	expires, err := parseJWTExpiry(token)
 	if err != nil {
-		slog.Warn("Proactive rotation skipped: could not parse token expiry", "error", err)
-		return
+		return 0, err
 	}
-
-	now := time.Now()
-	remaining := expTime.Sub(now)
-	if remaining <= 0 {
-		slog.Warn("Proactive rotation skipped: token already expired")
-		return
+	left := expires.Sub(now)
+	if left <= 0 {
+		return expiredRenewalWait, nil
 	}
+	return max(time.Duration(float64(left)*0.75), minRenewalWait), nil
+}
 
-	// Schedule at 75% of remaining lifetime
-	rotationDelay := time.Duration(float64(remaining) * 0.75)
-	slog.Info("Proactive token rotation scheduled",
-		"expiresAt", expTime.Format(time.RFC3339),
-		"rotationIn", rotationDelay.Round(time.Second),
-	)
+// proactiveTokenRotation renews the token ahead of its end for as long as the
+// connection lasts. It used to do so once, so a connection that lasted longer
+// than two tokens ended up with an expired one, and the next dial was refused.
+// Renewal after a refusal, in Run, remains the fallback.
+func (c *Connector) proactiveTokenRotation(ctx context.Context) {
+	c.renewTokens(ctx, renewalWait, renewalRetry)
+}
 
-	timer := time.NewTimer(rotationDelay)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
-		slog.Info("Proactive token rotation triggered")
-	}
-
-	// Attempt rotation with exponential backoff (base 1s, multiplier 2x, max 3 attempts)
-	const maxAttempts = 3
-	baseDelay := 1 * time.Second
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if ctx.Err() != nil {
+func (c *Connector) renewTokens(ctx context.Context, waitFor func(string, time.Time) (time.Duration, error), retry time.Duration) {
+	wait, err := waitFor(c.cfg.AgentToken, time.Now())
+	for failures := 0; err == nil; {
+		slog.Debug("Token renewal scheduled", "in", wait.Round(time.Second))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
 			return
+		case <-timer.C:
 		}
 
-		newToken, err := auth.RefreshToken(c.cfg)
-		if err != nil {
-			slog.Warn("Proactive token rotation attempt failed",
-				"attempt", attempt+1,
-				"maxAttempts", maxAttempts,
-				"error", err,
-			)
-
-			if attempt < maxAttempts-1 {
-				// Exponential backoff with jitter
-				retryDelay := baseDelay * time.Duration(1<<uint(attempt))
-				jitter := time.Duration(float64(retryDelay) * 0.25 * (rand.Float64()*2 - 1))
-				retryDelay += jitter
-
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(retryDelay):
-				}
-			}
+		newToken, renewErr := auth.RefreshToken(c.cfg)
+		if ctx.Err() != nil {
+			// The connection is gone, and Run may be renewing by now.
+			return
+		}
+		if renewErr != nil {
+			// Not urgent: this connection does not depend on it, and the gateway
+			// also exchanges an expired token.
+			wait = min(retry<<min(failures, 10), maxRenewalRetry)
+			wait += time.Duration(float64(wait) * 0.25 * (2*rand.Float64() - 1))
+			failures++
+			slog.Warn("Token renewal failed", "error", renewErr, "failures", failures, "retryIn", wait.Round(time.Second))
 			continue
 		}
 
-		// Success — update token and persist
+		failures = 0
 		c.cfg.AgentToken = newToken
-		if err := c.cfg.SaveToken(newToken); err != nil {
-			slog.Warn("Proactive rotation: could not persist new token", "error", err)
-		} else {
-			slog.Info("Proactive token rotation successful")
+		if saveErr := c.cfg.SaveToken(newToken); saveErr != nil {
+			slog.Warn("Could not save the renewed token", "error", saveErr)
 		}
-		return
+		wait, err = waitFor(newToken, time.Now())
+		slog.Info("Token renewed", "nextIn", wait.Round(time.Second))
 	}
-
-	slog.Error("Proactive token rotation failed after all attempts, attempting auto-re-registration",
-		"attempts", maxAttempts,
-	)
-
-	// Fall back to auto-re-registration if we have mTLS certs or a stored registration secret
-	if c.cfg.HasMTLS() || c.cfg.RegistrationSecret != "" {
-		if err := c.autoReRegister(); err != nil {
-			slog.Error("Auto-re-registration also failed", "error", err)
-		} else {
-			slog.Info("Auto-re-registration successful after rotation failure")
-		}
-	} else {
-		slog.Error("No mTLS certs or registration secret — cannot auto-re-register, falling back to reactive rotation")
-	}
+	slog.Warn("Token renewal stopped: its end is not readable", "error", err)
 }
 
 // maybeRefreshToken attempts to rotate the agent JWT before reconnecting.
@@ -1718,24 +1760,6 @@ func buildWSURL(cfg *config.Config) string {
 	base = strings.Replace(base, "https://", "wss://", 1)
 	base = strings.Replace(base, "http://", "ws://", 1)
 	return strings.TrimRight(base, "/") + "/ws/agent"
-}
-
-func backoff(attempt int) time.Duration {
-	// Cap the exponent to prevent int64 overflow in time.Duration (nanoseconds)
-	exp := attempt
-	if exp > 6 {
-		exp = 6 // max 2^6 = 64 seconds
-	}
-	d := time.Duration(1<<uint(exp)) * time.Second
-	if d > 60*time.Second {
-		d = 60 * time.Second
-	}
-	if d <= 0 {
-		d = 60 * time.Second // safety net
-	}
-	// Add ±25% jitter to prevent thundering herd
-	jitter := time.Duration(float64(d) * 0.25 * (2*rand.Float64() - 1))
-	return d + jitter
 }
 
 // detectExternalIP returns the public-facing IP address of this host.

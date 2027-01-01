@@ -7,6 +7,7 @@
 package security
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -115,4 +116,29 @@ func (a *AgentAuthorizer) GetChannelAuth(channelID uint32) *ChannelAuthContext {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.channels[channelID]
+}
+
+// Export describes the channels for the next version of the agent. SECURITY:
+// without it, a terminal that goes through an update would take unsigned
+// commands afterwards.
+func (a *AgentAuthorizer) Export() (json.RawMessage, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return json.Marshal(a.channels)
+}
+
+// Import takes over what Export wrote, for the channels that still exist.
+func (a *AgentAuthorizer) Import(raw json.RawMessage, exists func(channelID uint32) bool) error {
+	var channels map[uint32]*ChannelAuthContext
+	if err := json.Unmarshal(raw, &channels); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, ctx := range channels {
+		if ctx != nil && exists(id) {
+			a.channels[id] = ctx
+		}
+	}
+	return nil
 }

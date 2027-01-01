@@ -73,3 +73,23 @@ func TestCleanRemovesOnlyOwnFiles(t *testing.T) {
 		t.Errorf("left: %v", entries)
 	}
 }
+
+func TestCleanKeepsWhatOpenTerminalsUse(t *testing.T) {
+	old := standard
+	standard = t.TempDir()
+	defer func() { standard = old }()
+	_ = os.Chmod(standard, 0711)
+	used, stale := filepath.Join(standard, Prefix+"cmd-1.pipe"), filepath.Join(standard, Prefix+"cmd-2.pipe")
+	for _, f := range []string{used, stale} {
+		if err := os.WriteFile(f, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	Clean("", used)
+	if _, err := os.Stat(used); err != nil {
+		t.Error("removed a file that is in use")
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Error("left a stale file")
+	}
+}

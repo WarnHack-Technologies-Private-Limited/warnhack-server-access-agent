@@ -53,6 +53,7 @@ type Config struct {
 	UpdateCheckURL      string `json:"updateCheckUrl"`      // Where to ask for the current version. Empty: WarnHack
 	UpdateIntervalHours int    `json:"updateIntervalHours"` // How often to check
 	AutoUpdate          bool   `json:"autoUpdate"`          // Off: only --update installs one
+	KeepTerminals       bool   `json:"keepTerminals"`       // Updates leave terminals open. New in 4.40, off until it has proved itself
 
 	// Direct connectivity
 	DirectListenerEnabled bool   `json:"directListenerEnabled"` // Enable direct listener for local agent connections
@@ -145,6 +146,7 @@ func (cfg *Config) readEnvironment() {
 	envInt(cfg, "METRICS_INTERVAL_SEC", &cfg.MetricsIntervalSec)
 	envInt(cfg, "UPDATE_INTERVAL_HOURS", &cfg.UpdateIntervalHours)
 	envSwitch("AUTO_UPDATE", &cfg.AutoUpdate)
+	envSwitch("KEEP_TERMINALS", &cfg.KeepTerminals)
 	envBool(cfg, "DIRECT_LISTENER_ENABLED", &cfg.DirectListenerEnabled)
 	envInt(cfg, "DIRECT_LISTENER_PORT", &cfg.DirectListenerPort)
 	envStr(cfg, "DIRECT_LISTENER_HOST", &cfg.DirectListenerHost)
@@ -162,6 +164,7 @@ func (c *Config) Settings() []Setting {
 		{"MAX_CHANNELS", strconv.Itoa(c.MaxChannels), strconv.Itoa(d.MaxChannels)},
 		{"MAX_PER_USER", strconv.Itoa(c.MaxPerUser), strconv.Itoa(d.MaxPerUser)},
 		{"AUTO_UPDATE", strconv.FormatBool(c.AutoUpdate), strconv.FormatBool(d.AutoUpdate)},
+		{"KEEP_TERMINALS", strconv.FormatBool(c.KeepTerminals), strconv.FormatBool(d.KeepTerminals)},
 		{"GATEWAY_URL", c.GatewayURL, d.GatewayURL},
 		{"GATEWAY_CERT_FINGERPRINT", c.GatewayCertFingerprint, d.GatewayCertFingerprint},
 	}

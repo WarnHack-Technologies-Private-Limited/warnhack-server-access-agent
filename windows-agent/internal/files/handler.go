@@ -22,12 +22,16 @@ import (
 //
 //	FILE_LIST      {path, requestId}                         → FILE_LIST_RESPONSE {requestId, entries[], error?}
 //	FILE_DOWNLOAD  {path, requestId}                         → FILE_DATA × n, then an empty FILE_DATA
+//	               {…, offset, length, file?}                → FILE_DATA × n, then FILE_OP_RESPONSE {requestId, part{next, size, end, file}}
 //	FILE_UPLOAD    [16B requestId][8B offset][8B total][…]   → FILE_UPLOAD_ACK {requestId, bytesWritten, complete, error?}
 //	               first chunk: […] = [2B pathLen][path][data]
 //	FILE_OP        {op, path, requestId, newPath?, recursive?} → FILE_OP_RESPONSE {requestId, success, result?, error?}
 //	FILE_DATA      [16B requestId][8B offset][8B total][chunk]
 const (
 	chunkSize = 64 * 1024
+
+	// maxPart bounds one part of a download, whatever the caller asks for.
+	maxPart = 8 << 20
 
 	// maxUploadBytes bounds a single upload's declared size. It is a sanity ceiling against a
 	// corrupt or hostile header, not a quota: real limits are the disk and the share's policy.
@@ -305,9 +309,13 @@ func (h *Handler) handleList(ch uint32, payload []byte) {
 // ─── FILE_DOWNLOAD ──────────────────────────────────────────
 
 func (h *Handler) handleDownload(chID uint32, ch *channel, payload []byte) {
+	// With a length only one part is wanted; see downloadRequest in server-agent.
 	var req struct {
 		Path      string `json:"path"`
 		RequestID string `json:"requestId"`
+		Offset    int64  `json:"offset"`
+		Length    int64  `json:"length"`
+		File      string `json:"file"`
 	}
 	if err := json.Unmarshal(payload, &req); err != nil {
 		h.opError(chID, "", "invalid request")
@@ -346,17 +354,36 @@ func (h *Handler) handleDownload(chID uint32, ch *channel, payload []byte) {
 		return
 	}
 
+	part := req.Length > 0
+	length := min(req.Length, maxPart)
+	var content io.Reader = f
+	var offset int64
+	if part {
+		if req.File != "" && req.File != fileID(f) {
+			f.Close()
+			h.opError(chID, req.RequestID, "the file was replaced while it was downloaded, please try again")
+			return
+		}
+		offset = max(req.Offset, 0)
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			f.Close()
+			h.opError(chID, req.RequestID, "read failed")
+			return
+		}
+		content = io.LimitReader(f, length)
+	}
+
 	// Streamed outside Do: the handle was opened as the user, and holding the impersonation
 	// thread for the length of a large download would stall every other file operation.
 	go func() {
 		defer f.Close()
 		buf := make([]byte, chunkSize)
-		var offset int64
+		start := offset
 		for {
 			if ch.ctx.Err() != nil {
 				return // channel closed: the browser is gone, stop reading
 			}
-			n, readErr := f.Read(buf)
+			n, readErr := content.Read(buf)
 			if n > 0 {
 				if err := h.sendData(chID, req.RequestID, offset, size, buf[:n]); err != nil {
 					return
@@ -374,7 +401,18 @@ func (h *Handler) handleDownload(chID uint32, ch *channel, payload []byte) {
 				return
 			}
 		}
-		_ = h.sendData(chID, req.RequestID, offset, size, nil)
+		if part {
+			end := offset-start < length
+			h.reply(chID, gateway.TypeFileOpResp, map[string]any{
+				"requestId": req.RequestID, "success": true,
+				"part": map[string]any{"next": offset, "size": size, "end": end, "file": fileID(f)},
+			})
+			if !end && offset < size {
+				return
+			}
+		} else {
+			_ = h.sendData(chID, req.RequestID, offset, size, nil)
+		}
 		h.log.Info("file downloaded", "path", req.Path, "bytes", offset, "userId", ch.userID)
 		h.notify(ch, "download", req.Path)
 	}()

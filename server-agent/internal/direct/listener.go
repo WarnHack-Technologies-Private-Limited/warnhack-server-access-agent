@@ -41,6 +41,8 @@ import (
 const (
 	handshakeTimeout     = 5 * time.Second
 	maxPendingHandshakes = 20
+	maxPendingPerAddress = 5
+	scanReportInterval   = time.Hour
 	// writeTimeout frees a session whose peer stopped reading. Dead peers are
 	// otherwise found by TCP keepalive, which Go enables on accepted sockets.
 	writeTimeout    = 2 * time.Minute
@@ -85,11 +87,13 @@ type Listener struct {
 	pending   map[string]*PendingSession // sessionId → pending
 	pendingMu sync.Mutex
 
-	pendingHandshakes atomic.Int32
+	handshakeMu  sync.Mutex
+	pendingTotal int
+	pendingFrom  map[string]int // by address
 
-	// Scan suppression: avoid flooding logs with internet scanner noise
-	scanRejectCount atomic.Int64
-	lastScanLogTime atomic.Int64 // unix seconds
+	scanMu     sync.Mutex
+	scanCount  int // since scanLogged
+	scanLogged time.Time
 
 	sessions   map[string]*directSession
 	sessionsMu sync.Mutex
@@ -232,18 +236,16 @@ func (l *Listener) acceptLoop() {
 		delay = 0
 
 		// DoS protection: limit pending handshakes
-		if l.pendingHandshakes.Load() >= int32(maxPendingHandshakes) {
-			slog.Warn("Too many pending direct handshakes, rejecting")
+		release, ok := l.takeHandshakeSlot(conn.RemoteAddr())
+		if !ok {
+			l.logScanReject("too many at once", nil)
 			conn.Close()
 			continue
 		}
 
-		l.pendingHandshakes.Add(1)
 		go func() {
 			// Held only until the session is authenticated: an open terminal
 			// is not a pending handshake.
-			var once sync.Once
-			release := func() { once.Do(func() { l.pendingHandshakes.Add(-1) }) }
 			defer release()
 			l.handleConnection(conn, release)
 		}()
@@ -544,31 +546,47 @@ func (l *Listener) bridgeSession(ctx context.Context, ds *directSession, conn ne
 	}
 }
 
-// logScanReject rate-limits log output for rejected handshakes (internet scanner noise).
-// Logs at most once per 60 seconds with a count of suppressed rejects.
+// logScanReject counts connections that are not from WarnHack, and writes a line
+// an hour about them. An open port gets hundreds a day, and one line for each
+// minute with one in it was two thirds of the whole log.
 func (l *Listener) logScanReject(reason string, err error) {
-	count := l.scanRejectCount.Add(1)
-	now := time.Now().Unix()
-	lastLog := l.lastScanLogTime.Load()
-
-	if now-lastLog >= 60 {
-		if l.lastScanLogTime.CompareAndSwap(lastLog, now) {
-			suppressed := count - 1
-			l.scanRejectCount.Store(1)
-			if err != nil {
-				slog.Warn("Direct handshake rejected (scanner noise)",
-					"reason", reason,
-					"error", err,
-					"suppressedSince", suppressed,
-				)
-			} else {
-				slog.Warn("Direct handshake rejected (scanner noise)",
-					"reason", reason,
-					"suppressedSince", suppressed,
-				)
-			}
-		}
+	l.scanMu.Lock()
+	defer l.scanMu.Unlock()
+	l.scanCount++
+	if time.Since(l.scanLogged) < scanReportInterval {
+		return
 	}
+	slog.Info("Turned away on the direct port, most likely scanners",
+		"connections", l.scanCount, "latestReason", reason, "latestError", err)
+	l.scanCount, l.scanLogged = 0, time.Now()
+}
+
+// takeHandshakeSlot reserves a place for a connection that has not shown who it
+// is. One address gets only a few of them, or a single scanner keeps out the
+// people the port is for.
+func (l *Listener) takeHandshakeSlot(addr net.Addr) (release func(), ok bool) {
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		host = addr.String()
+	}
+	l.handshakeMu.Lock()
+	defer l.handshakeMu.Unlock()
+	if l.pendingTotal >= maxPendingHandshakes || l.pendingFrom[host] >= maxPendingPerAddress {
+		return nil, false
+	}
+	if l.pendingFrom == nil {
+		l.pendingFrom = map[string]int{}
+	}
+	l.pendingTotal++
+	l.pendingFrom[host]++
+	return sync.OnceFunc(func() {
+		l.handshakeMu.Lock()
+		defer l.handshakeMu.Unlock()
+		l.pendingTotal--
+		if l.pendingFrom[host]--; l.pendingFrom[host] == 0 {
+			delete(l.pendingFrom, host)
+		}
+	}), true
 }
 
 func (l *Listener) sendErrorAndClose(conn net.Conn, channelID uint32, msg string) {
