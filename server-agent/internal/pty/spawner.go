@@ -73,11 +73,16 @@ type Spawner struct {
 	// Idle timeout: close PTY if no data written for this duration.
 	// Zero means no timeout.
 	idleTimeout time.Duration
+
+	handingOver bool // see handover.go; guarded by mu
 }
+
+// scrollbackSize is what a resumed terminal shows of the time before.
+const scrollbackSize = 64 * 1024
 
 type channel struct {
 	ptyFile    *os.File
-	cmd        *exec.Cmd
+	proc       *os.Process
 	input      inputQueue
 	readDone   chan struct{} // closed when readLoop has returned
 	exited     chan struct{} // closed when the shell is gone and its output was read
@@ -107,6 +112,12 @@ type channel struct {
 	// records to this pipe; the agent reads them and emits COMMAND_EVENT frames.
 	cmdPipePath string
 	cmdPipeFile *os.File
+	auditDone   chan struct{} // closed when commandReadLoop has returned
+	auditRest   string        // a record that has not arrived completely
+	// attached is closed when the gateway takes back a channel that went
+	// through an update. Nil for a channel opened by this version.
+	attached     chan struct{}
+	attachedOnce sync.Once
 }
 
 // NewSpawner creates a new PTY spawner.
@@ -167,6 +178,10 @@ type PolicyGrant struct {
 func (s *Spawner) OpenChannel(channelID uint32, cols, rows int, policy *CommandPolicy) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.handingOver {
+		return ErrHandingOver
+	}
 
 	if len(s.channels) >= s.maxChannels {
 		return fmt.Errorf("max channels reached (%d)", s.maxChannels)
@@ -268,11 +283,12 @@ func (s *Spawner) OpenChannel(channelID uint32, cols, rows int, policy *CommandP
 
 	ch := &channel{
 		ptyFile:      ptmx,
-		cmd:          cmd,
+		proc:         cmd.Process,
+		auditDone:    make(chan struct{}),
 		readDone:     make(chan struct{}),
 		exited:       make(chan struct{}),
 		lastActive:   time.Now(),
-		scrollback:   make([]byte, 64*1024), // 64KB ring buffer for session resume
+		scrollback:   make([]byte, scrollbackSize), // ring buffer for session resume
 		rcScriptPath: rcScript,
 		policyPath:   policyPath,
 		policyUser:   policyUser(policy),
@@ -456,6 +472,9 @@ func (s *Spawner) ReplayScrollback(channelID uint32, send func(scrollback []byte
 	ch.activeMu.Lock()
 	ch.detachedAt = time.Time{}
 	ch.activeMu.Unlock()
+	if ch.attached != nil {
+		ch.attachedOnce.Do(func() { close(ch.attached) })
+	}
 
 	ch.scrollbackMu.Lock()
 	defer ch.scrollbackMu.Unlock()
@@ -472,9 +491,9 @@ func (s *Spawner) teardown(channelID uint32, ch *channel) {
 		hangupForeground(ch)
 	}
 	ch.ptyFile.Close()
-	if ch.cmd.Process != nil {
-		_ = ch.cmd.Process.Signal(syscall.SIGTERM)
-		proc := ch.cmd.Process
+	if ch.proc != nil {
+		_ = ch.proc.Signal(syscall.SIGTERM)
+		proc := ch.proc
 		go func() {
 			time.Sleep(2 * time.Second)
 			_ = proc.Signal(syscall.SIGKILL)
@@ -756,10 +775,16 @@ func (s *Spawner) idleReaper() {
 // Notify prints a message from the agent in every open terminal. It is part of
 // the output, not input: the shell does not see it.
 func (s *Spawner) Notify(message string) {
+	s.notify(message, func(uint32) bool { return true })
+}
+
+func (s *Spawner) notify(message string, to func(channelID uint32) bool) {
 	s.mu.RLock()
 	open := make(map[uint32]*channel, len(s.channels))
 	for id, ch := range s.channels {
-		open[id] = ch
+		if to(id) {
+			open[id] = ch
+		}
 	}
 	s.mu.RUnlock()
 
@@ -923,7 +948,7 @@ func (ch *channel) hasExited() bool {
 // `exit` kept its slot, and after maxPerUser of them the user could not open a
 // terminal until the idle timeout.
 func (s *Spawner) waitLoop(channelID uint32, ch *channel) {
-	_ = ch.cmd.Wait()
+	_, _ = ch.proc.Wait()
 	slog.Info("PTY process exited", "channelId", channelID)
 
 	select {
@@ -993,12 +1018,24 @@ func (s *Spawner) commandReadLoop(channelID uint32, ch *channel) {
 	if f == nil {
 		return
 	}
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		s.handleCommandLine(channelID, scanner.Text())
+	defer close(ch.auditDone)
+	records := bufio.NewReaderSize(f, 64*1024)
+	line := ch.auditRest
+	for {
+		part, err := records.ReadString('\n')
+		if line += part; err != nil {
+			ch.auditRest = line // for the next version, see handover.go
+			return
+		}
+		if len(line) <= maxAuditRecord {
+			s.handleCommandLine(channelID, strings.TrimRight(line, "\r\n"))
+		}
+		line = ""
 	}
 }
+
+// maxAuditRecord bounds one command record; a longer one is not a command.
+const maxAuditRecord = 1 << 20
 
 // handleCommandLine parses one FIFO record:
 //

@@ -30,6 +30,7 @@ The code is in [`config.go`](../server-agent/internal/config/config.go).
 | `METRICS_INTERVAL_SEC` | `5` | Seconds between health figures. Below 1 means 5 |
 | `UPDATE_INTERVAL_HOURS` | `1` | Hours between checks for updates. `0` means 1, not "never". The agent also checks 30 seconds after each start |
 | `AUTO_UPDATE` | `true` | `false` [turns automatic updates off](#turn-automatic-updates-off) |
+| `KEEP_TERMINALS` | `false` | `true`: an update leaves terminals in Cloud mode open. Still being tested, so leave it off where you need the server |
 | `AGENT_NAME` | host name | Name sent at registration |
 | `GATEWAY_URL` | `https://terminalapi.warnhack.com` | Address of the WarnHack server. Updates do not follow it |
 | `GATEWAY_CERT_FINGERPRINT` | empty | SHA-256 fingerprint of the server's certificate. If set, the control connection accepts no other |

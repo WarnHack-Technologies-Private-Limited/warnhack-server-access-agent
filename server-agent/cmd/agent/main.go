@@ -73,17 +73,22 @@ func runningAgent() int {
 	return 0
 }
 
+// useEnvironmentOf takes over the environment of the running agent: its settings
+// may come from the service file, which a shell knows nothing of.
+func useEnvironmentOf(pid int) {
+	environ, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	for _, v := range strings.Split(string(environ), "\x00") {
+		if name, value, ok := strings.Cut(v, "="); ok {
+			os.Setenv(name, value)
+		}
+	}
+}
+
 // printStatus shows what the running agent uses, without touching it.
 func printStatus(w io.Writer) error {
 	pid := runningAgent()
 	if pid > 0 {
-		// Its settings may come from the service file, which a shell knows nothing of.
-		environ, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		for _, v := range strings.Split(string(environ), "\x00") {
-			if name, value, ok := strings.Cut(v, "="); ok {
-				os.Setenv(name, value)
-			}
-		}
+		useEnvironmentOf(pid)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -153,8 +158,15 @@ func update(w io.Writer) error {
 		fmt.Fprintf(w, "Version %s is the newest\n", updater.Version)
 		return nil
 	}
-	fmt.Fprintf(w, "Version %s is installed as %s, instead of %s. The agent restarts now, which closes terminals opened through WarnHack\n",
-		version, path, updater.Version)
+	fmt.Fprintf(w, "Version %s is installed as %s, instead of %s.\n", version, path, updater.Version)
+	if pid := runningAgent(); pid > 0 {
+		useEnvironmentOf(pid)
+		if cfg, err := config.Load(); err == nil && cfg.KeepTerminals && askToContinue(pid, path) {
+			fmt.Fprintln(w, "The agent goes on with the new version. Terminals stay open")
+			return nil
+		}
+	}
+	fmt.Fprintln(w, "The agent restarts now, which closes terminals opened through WarnHack")
 	if err := updater.RestartRunning(); err != nil {
 		return fmt.Errorf("the new version is installed, but the agent did not restart: %w", err)
 	}
@@ -214,13 +226,19 @@ func main() {
 		Level: slog.LevelInfo,
 	})))
 
+	var handed *pty.Handover
 	if !*doRegister {
+		handed = received()
 		// ─── PID lock — prevent multiple instances ───────────────
 		// Not for registering: a running agent keeps working meanwhile, and starts
 		// to use the new registration when it is restarted.
 		releasePID := acquirePIDLock()
 		defer releasePID()
-		runtimedir.Clean()
+		if handed != nil {
+			runtimedir.Clean(handed.Files()...)
+		} else {
+			runtimedir.Clean()
+		}
 
 		// Before anything that can fail, so a new version that cannot even load
 		// its config is rolled back as well.
@@ -328,6 +346,15 @@ func main() {
 		}
 	})
 
+	if handed != nil {
+		spawner.TakeOver(handed)
+		if err := connector.TakeChannels(handed.Auth, spawner.IsChannelAlive); err != nil {
+			// SECURITY: rather no terminals than terminals that take unsigned commands.
+			slog.Error("The rights of the open terminals are not readable, closing them", "error", err)
+			spawner.CloseAll()
+		}
+	}
+
 	// ─── Start direct listener ────────────────────
 	// The direct listener can be started/stopped dynamically via DIRECT_CONTROL
 	// frames from the gateway when the org-level toggle changes.
@@ -409,8 +436,16 @@ func main() {
 	updateHost := updater.Host{
 		Busy: func() bool { return spawner.ActiveCount() > 0 || connector.Busy() },
 		Warn: spawner.Notify,
+
+		KeepTerminals: cfg.KeepTerminals,
+		Continue:      func(path string) error { return continueAs(path, spawner, connector) },
+		BusyInPlace:   func() bool { return spawner.LocalCount() > 0 || connector.Busy() },
+		WarnLocal:     spawner.NotifyLocal,
 	}
 	connector.SetUpdateHost(updateHost)
+	if cfg.KeepTerminals {
+		go continueWhenAsked(updateHost)
+	}
 	updater.StartPeriodicCheck(cfg.UpdateCheckURL, cfg.UpdateIntervalHours, cfg.AutoUpdate, updateHost)
 
 	// ─── Graceful shutdown ──────────────────────────────────

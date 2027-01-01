@@ -96,15 +96,39 @@ func (q *inputQueue) run(f *os.File) {
 		q.pending = q.pending[1:]
 		q.mu.Unlock()
 
-		_, err := f.Write(next)
+		n, err := f.Write(next)
 
 		q.mu.Lock()
-		q.bytes -= len(next)
+		q.bytes -= n
 		if err != nil {
+			q.pending = append([][]byte{next[n:]}, q.pending...)
+			q.running = false
+			// A deadline is an update of the agent: stop() asks for the rest.
 			q.closed = true
+			q.mu.Unlock()
+			return
 		}
 		q.mu.Unlock()
 	}
+}
+
+// waiting reports whether input is still on its way to the shell.
+func (q *inputQueue) waiting() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.running
+}
+
+// stop ends the queue and returns what the shell has not read. The writer must
+// have been woken, or it still holds a part.
+func (q *inputQueue) stop() []byte {
+	for end := time.Now().Add(time.Second); q.waiting() && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closed = true
+	return bytes.Join(q.pending, nil)
 }
 
 func (q *inputQueue) close() {
@@ -118,7 +142,7 @@ func (q *inputQueue) close() {
 // leader, which is su, and su ignores it. An idle shell needs no signal: it
 // reads end-of-file, saves its history and leaves background jobs running.
 func hangupForeground(ch *channel) {
-	if ch.cmd.Process == nil {
+	if ch.proc == nil {
 		return
 	}
 	raw, err := ch.ptyFile.SyscallConn()
@@ -130,7 +154,7 @@ func hangupForeground(ch *channel) {
 	_ = raw.Control(func(fd uintptr) {
 		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&pgrp)))
 	})
-	if errno != 0 || pgrp <= 1 || parentPID(int(pgrp)) == ch.cmd.Process.Pid {
+	if errno != 0 || pgrp <= 1 || parentPID(int(pgrp)) == ch.proc.Pid {
 		return
 	}
 	_ = syscall.Kill(-int(pgrp), syscall.SIGHUP)

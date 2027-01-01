@@ -65,6 +65,7 @@ the question ([`connector.go`](../server-agent/internal/tunnel/connector.go)).
 |---|---|---|---|
 | Agent ID, version, access token | WarnHack | When it connects | No |
 | Its certificate, without the private key | WarnHack | When it connects | No |
+| How long the agent was without a connection, a word for the cause such as `reset`, `dns` or `timeout`, and how often it tried ([`outage.go`](../server-agent/internal/tunnel/outage.go)) | WarnHack | When it connects again after an interruption | No |
 | Sign of life | WarnHack | Every 20 seconds | No |
 | [Health figures](#health-figures) | WarnHack | Every 5 seconds | Less often with `METRICS_INTERVAL_SEC` |
 | Terminal output, results of commands, files | WarnHack, or the local agent in a direct connection | When somebody uses them | By not using them |

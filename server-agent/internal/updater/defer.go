@@ -32,6 +32,30 @@ type Host struct {
 	Busy func() bool
 	// Warn shows a message in every open terminal.
 	Warn func(message string)
+
+	// An update can also leave terminals open: the new version goes on as the
+	// same process. It is used when KeepTerminals is set here or in the release.
+	KeepTerminals bool
+	// Continue starts the program at path in place of this one, with its
+	// terminals. It only returns when that failed.
+	Continue func(path string) error
+	// BusyInPlace reports work that such an update ends all the same: a command,
+	// a file transfer, a Local terminal.
+	BusyInPlace func() bool
+	// WarnLocal shows a message in the terminals such an update ends.
+	WarnLocal func(message string)
+}
+
+func (h Host) staysOpen(r versionInfo) bool {
+	return h.Continue != nil && (h.KeepTerminals || r.KeepTerminals)
+}
+
+func (h Host) busyInPlace() bool { return h.BusyInPlace != nil && h.BusyInPlace() }
+
+func (h Host) warnLocal(message string) {
+	if h.WarnLocal != nil {
+		h.WarnLocal(message)
+	}
 }
 
 func (h Host) busy() bool { return h.Busy != nil && h.Busy() || unitHasOtherProcesses() }
@@ -54,6 +78,7 @@ type waiting struct {
 // scheduler decides when an available update is installed.
 type scheduler struct {
 	waiting
+	host     Host // only for updates that leave terminals open
 	interval time.Duration
 	busy     func() bool
 	warn     func(message string)
@@ -87,7 +112,11 @@ func (s *scheduler) step() time.Duration {
 		limit = notice
 	}
 	force := false
-	if s.busy() {
+	busy, warn := s.busy, s.warn
+	if s.host.staysOpen(s.release) {
+		busy, warn = s.host.busyInPlace, s.host.warnLocal
+	}
+	if busy() {
 		if s.since.IsZero() {
 			s.since = now
 			slog.Info("Update waits for open terminals and running commands",
@@ -98,7 +127,7 @@ func (s *scheduler) step() time.Duration {
 		}
 		if s.warnedAt.IsZero() {
 			s.warnedAt = now
-			s.warn("The WarnHack agent on this server restarts in 5 minutes to install an update. This terminal will close, so please save your work.")
+			warn("The WarnHack agent on this server restarts in 5 minutes to install an update. This terminal will close, so please save your work.")
 		}
 		if now.Sub(s.warnedAt) < notice {
 			return busyPoll

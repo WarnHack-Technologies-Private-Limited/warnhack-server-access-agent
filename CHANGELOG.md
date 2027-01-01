@@ -4,6 +4,31 @@ Changes that matter to people who run the agents. The three agents share one ver
 
 This repository begins with 4.37.0. Earlier versions were developed elsewhere and are not described here.
 
+## 4.40.0 (30 December 2026)
+
+- The agents work as before
+- The server agent can install an update without closing terminals. This is switched off and still being tested, see
+  [`KEEP_TERMINALS`](docs/configuration.md#server-agent)
+- New here on GitHub with this release, and described under 4.39.0 in the changelog: large downloads that go on after a
+  lost connection, and a quicker return after an interruption
+
+## 4.39.0 (30 December 2026)
+
+There is no release of this version on GitHub. Its changes are in 4.40.0.
+
+**Server agent**
+
+- Large downloads are sent in parts. They go on after a lost connection, and terminals stay quick meanwhile
+- If a file is replaced during the download, there is a message instead of a mixed-up file
+- The agent is back sooner after a short interruption, and [tells WarnHack how long it was away and why](docs/data.md#while-it-runs)
+- It renews its access token for as long as a connection lasts. Before, it did so only once
+- It restarts itself if its connection hangs for more than 5 minutes
+- In direct mode, one address can no longer use up all the places for new connections, and the log names scanners once an hour
+
+**Windows agent**
+
+- Downloads in parts, as above. Not tried on a real Windows PC
+
 ## 4.38.1 (29 December 2026)
 
 - The agents work as before. This is the first update that agents of version 4.38.0 install only because it is signed

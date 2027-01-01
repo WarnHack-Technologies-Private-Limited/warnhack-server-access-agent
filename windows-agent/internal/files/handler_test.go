@@ -465,6 +465,58 @@ func TestDownloadStreamsWholeFile(t *testing.T) {
 	}
 }
 
+func TestDownloadInParts(t *testing.T) {
+	hn := newHarness(t)
+	content := bytes.Repeat([]byte("abcdefgh"), 20_000) // 160 KB
+	os.WriteFile(hn.native("C/data.bin"), content, 0o644)
+
+	type answer struct {
+		Part *struct {
+			Next, Size int64
+			End        bool
+			File       string
+		}
+		Error string
+	}
+	ask := func(id string, offset, length int, file string) ([]byte, answer) {
+		t.Helper()
+		hn.jsonFrame(gateway.TypeFileDownload, map[string]any{"path": "/C:/data.bin", "requestId": id, "offset": offset, "length": length, "file": file})
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			var data []byte
+			hn.mu.Lock()
+			for _, f := range hn.sent {
+				if f.Type == gateway.TypeFileData && strings.TrimRight(string(f.Payload[:16]), "\x00") == id {
+					data = append(data, f.Payload[32:]...)
+				}
+				if f.Type == gateway.TypeFileOpResp && bytes.Contains(f.Payload, []byte(`"`+id+`"`)) {
+					var a answer
+					_ = json.Unmarshal(f.Payload, &a)
+					hn.mu.Unlock()
+					return data, a
+				}
+			}
+			hn.mu.Unlock()
+		}
+		t.Fatal("no answer after the part")
+		return nil, answer{}
+	}
+
+	first, a := ask("p1", 0, 100_000, "")
+	if a.Part == nil || a.Part.End || a.Part.Next != 100_000 || a.Part.Size != int64(len(content)) || a.Part.File == "" {
+		t.Fatalf("%+v", a)
+	}
+	second, b := ask("p2", 100_000, 100_000, a.Part.File)
+	if b.Part == nil || !b.Part.End || !bytes.Equal(append(first, second...), content) {
+		t.Fatalf("%+v, %d bytes", b, len(first)+len(second))
+	}
+
+	os.Rename(hn.native("C/data.bin"), hn.native("C/old.bin"))
+	os.WriteFile(hn.native("C/data.bin"), content, 0o644)
+	if data, c := ask("p3", 100_000, 10, a.Part.File); len(data) != 0 || !strings.Contains(c.Error, "replaced") {
+		t.Fatalf("another file under the name: %+v", c)
+	}
+}
+
 func TestDownloadFolderAndMissingAreErrors(t *testing.T) {
 	hn := newHarness(t)
 	os.Mkdir(hn.native("C/dir"), 0o755)

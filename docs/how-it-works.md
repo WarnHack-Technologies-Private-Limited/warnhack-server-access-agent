@@ -11,7 +11,9 @@ open. Everything for that server travels on it: keystrokes, output, files, comma
 [`protocol.go`](../server-agent/internal/tunnel/protocol/protocol.go).
 
 - A ping goes out every 20 seconds. After 60 seconds without an answer the agent reconnects.
-- If the connection is lost, the agent tries again after 2 seconds, then waits longer each time, up to about a minute.
+- If the connection is lost, the agent tries again within a second, then waits longer each time, up to about a minute.
+- If the agent hangs for more than 5 minutes, it ends itself, and the service starts it again. Open shells end with it
+  ([`watchdog.go`](../server-agent/internal/tunnel/watchdog.go)).
 - Shells opened in Cloud mode keep running meanwhile. When the connection is back, WarnHack can pick them up again, with
   up to 64 KB of the last output.
 - A shell that got no input for 2 hours is closed.

@@ -180,3 +180,94 @@ func TestDownloadStopsWhenNobodyReads(t *testing.T) {
 		}
 	}
 }
+
+// getPart asks for one part and returns its bytes with the answer after them.
+func getPart(t *testing.T, req downloadRequest) (string, downloadPart, string) {
+	t.Helper()
+	type answer struct {
+		Part  *downloadPart `json:"part"`
+		Error string        `json:"error"`
+	}
+	var data []byte
+	next := req.Offset
+	done := make(chan answer, 1)
+	h := NewHandler(func(_ uint32, frame []byte) error {
+		if frame[0] == 0x13 {
+			if at := int64(binary.BigEndian.Uint64(frame[9+16:])); at != next {
+				t.Errorf("chunk at %d, want %d", at, next)
+			}
+			data = append(data, frame[9+32:]...)
+			next += int64(len(frame) - 9 - 32)
+			return nil
+		}
+		var a answer
+		_ = json.Unmarshal(frame[9:], &a)
+		done <- a
+		return nil
+	})
+	payload, _ := json.Marshal(req)
+	h.HandleFileDownload(5, payload)
+	select {
+	case a := <-done:
+		if a.Part == nil {
+			return string(data), downloadPart{}, a.Error
+		}
+		return string(data), *a.Part, a.Error
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer after the part")
+		return "", downloadPart{}, ""
+	}
+}
+
+func TestDownloadInParts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	content := strings.Repeat("0123456789", 3*chunkSize/10)
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	var file string
+	for parts := 0; ; parts++ {
+		data, part, msg := getPart(t, downloadRequest{Path: path, RequestID: "r", Offset: int64(len(got)), Length: chunkSize + 7, File: file})
+		if msg != "" || part.Size != int64(len(content)) || part.Next != int64(len(got)+len(data)) || part.File == "" {
+			t.Fatalf("part %d: %+v %q", parts, part, msg)
+		}
+		got, file = got+data, part.File
+		if part.End {
+			break
+		}
+		if len(data) != chunkSize+7 || parts > 5 {
+			t.Fatalf("part %d has %d bytes", parts, len(data))
+		}
+	}
+	if got != content {
+		t.Fatal("the parts do not make up the file")
+	}
+
+	// A log that grows is still the same file; one that was rotated away is not.
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = f.WriteString("more")
+	f.Close()
+	if data, part, msg := getPart(t, downloadRequest{Path: path, RequestID: "r", Offset: int64(len(content)), Length: 100, File: file}); data != "more" || !part.End || msg != "" {
+		t.Fatalf("%q %+v %q", data, part, msg)
+	}
+	_ = os.Rename(path, path+".1")
+	_ = os.WriteFile(path, []byte(content), 0644)
+	if data, _, msg := getPart(t, downloadRequest{Path: path, RequestID: "r", Offset: 10, Length: 100, File: file}); data != "" || !strings.Contains(msg, "replaced") {
+		t.Fatalf("another file under the name: %q %q", data, msg)
+	}
+}
+
+func TestDownloadPartIsBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(path, make([]byte, maxPart+chunkSize), 0644); err != nil {
+		t.Fatal(err)
+	}
+	data, part, msg := getPart(t, downloadRequest{Path: path, RequestID: "r", Length: 1 << 40})
+	if len(data) != maxPart || part.End || msg != "" {
+		t.Fatalf("%d bytes %+v %q", len(data), part, msg)
+	}
+	if data, part, msg := getPart(t, downloadRequest{Path: path, RequestID: "r", Offset: 1 << 40, Length: 10}); data != "" || !part.End || msg != "" {
+		t.Fatalf("past the end: %d bytes %+v %q", len(data), part, msg)
+	}
+}

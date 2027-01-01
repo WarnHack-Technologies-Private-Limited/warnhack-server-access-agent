@@ -53,6 +53,8 @@ type versionInfo struct {
 	Version string `json:"version"`
 	// Urgent releases do not wait for terminals beyond the short warning.
 	Urgent bool `json:"urgent"`
+	// KeepTerminals turns on updates that leave terminals open, see Host.
+	KeepTerminals bool `json:"keepTerminals"`
 }
 
 // restart and currentExecutable are variables for the tests.
@@ -154,8 +156,9 @@ func apply(release versionInfo, force bool, host Host) error {
 	if err != nil {
 		return err
 	}
+	inPlace := host.staysOpen(release)
 	ready := func() error {
-		if !force && host.busy() {
+		if !force && (inPlace && host.busyInPlace() || !inPlace && host.busy()) {
 			return errBusy
 		}
 		return nil
@@ -163,11 +166,35 @@ func apply(release versionInfo, force bool, host Host) error {
 	if err := fetch(execPath, release.Version, ready); err != nil {
 		return err
 	}
-	slog.Info("Update applied, restarting...", "from", Version, "to", release.Version)
-	host.warn("The WarnHack agent is restarting now to install an update.")
 	markUpdated()
+	if inPlace {
+		slog.Info("Update applied, going on as the new version", "from", Version, "to", release.Version)
+		host.warnLocal("The WarnHack agent is restarting now to install an update.")
+		// Does not return when it works.
+		err := host.Continue(execPath)
+		slog.Error("Could not go on as the new version, restarting the service instead", "error", err)
+	} else {
+		slog.Info("Update applied, restarting...", "from", Version, "to", release.Version)
+		host.warn("The WarnHack agent is restarting now to install an update.")
+	}
 	restart()
 	return nil
+}
+
+// GoOn runs the program that is installed now in place of this one, leaving
+// terminals open: somebody ran --update. It only returns when that failed.
+func GoOn(host Host) {
+	installing.Lock()
+	defer installing.Unlock()
+	execPath, err := currentExecutable()
+	if err == nil {
+		execPath = strings.TrimSuffix(execPath, " (deleted)")
+		slog.Info("Going on as the installed version", "from", Version)
+		host.warnLocal("The WarnHack agent is restarting now to install an update.")
+		err = host.Continue(execPath)
+	}
+	slog.Error("Could not go on as the new version, restarting the service instead", "error", err)
+	restart()
 }
 
 func fetch(execPath, version string, ready func() error) error {
@@ -375,9 +402,21 @@ func restartService() {
 	// The signal fallback is intentionally removed: sending SIGINT while
 	// systemctl restart is also running causes a race where two instances
 	// are alive simultaneously (old one shutting down, new one starting).
-	if err := exec.Command("systemctl", "restart", "warnhack-server-agent").Run(); err != nil {
+	err := exec.Command("systemctl", "restart", "warnhack-server-agent").Run()
+	if err != nil && !endedByStop(err) {
 		slog.Error("Failed to restart service via systemctl — manual restart required", "error", err)
 	}
+}
+
+// endedByStop tells a systemctl that the restart itself ended from one that
+// failed: it runs in the service's own unit, which systemd stops as a whole.
+func endedByStop(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGTERM
 }
 
 // RestartRunning restarts the service after Install, if it runs.
@@ -396,6 +435,7 @@ func StartPeriodicCheck(apiURL string, intervalHours int, automatic bool, host H
 		intervalHours = 1
 	}
 	s := &scheduler{
+		host:     host,
 		interval: time.Duration(intervalHours) * time.Hour,
 		busy:     host.busy,
 		warn:     host.warn,

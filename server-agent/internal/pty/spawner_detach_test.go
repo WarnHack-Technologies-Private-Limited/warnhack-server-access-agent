@@ -35,7 +35,7 @@ func fakeChannel(t *testing.T, s *Spawner, id uint32, userID string) *channel {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	ch := &channel{ptyFile: r, cmd: cmd, lastActive: time.Now(), scrollback: make([]byte, 64), readDone: make(chan struct{}), exited: make(chan struct{})}
+	ch := &channel{ptyFile: r, proc: cmd.Process, lastActive: time.Now(), scrollback: make([]byte, 64), readDone: make(chan struct{}), exited: make(chan struct{})}
 	s.mu.Lock()
 	s.channels[id] = ch
 	s.mu.Unlock()

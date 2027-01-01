@@ -1,6 +1,7 @@
 package direct
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,11 +12,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +89,9 @@ func TestOpenSessionsDoNotUseHandshakeSlots(t *testing.T) {
 			t.Fatalf("session %d refused: type=0x%02x err=%v", i, head[0], err)
 		}
 	}
-	if n := l.pendingHandshakes.Load(); n != 0 {
+	l.handshakeMu.Lock()
+	defer l.handshakeMu.Unlock()
+	if n := l.pendingTotal; n != 0 {
 		t.Fatalf("%d handshake slots still held", n)
 	}
 }
@@ -123,5 +129,56 @@ func TestSessionEndsWithItsShell(t *testing.T) {
 	close(h.exited)
 	if _, err := io.ReadFull(conn, head); err != nil || head[0] != protocol.TypeCloseChannel {
 		t.Fatalf("want CLOSE_CHANNEL, got 0x%02x %v", head[0], err)
+	}
+}
+
+func TestOneAddressCannotTakeEveryHandshakeSlot(t *testing.T) {
+	l := NewListener(&config.Config{}, nopHandler{})
+	from := func(ip string) net.Addr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: 1} }
+	var held []func()
+	for i := 0; i < maxPendingPerAddress; i++ {
+		release, ok := l.takeHandshakeSlot(from("203.0.113.7"))
+		if !ok {
+			t.Fatalf("refused at %d", i)
+		}
+		held = append(held, release)
+	}
+	if _, ok := l.takeHandshakeSlot(from("203.0.113.7")); ok {
+		t.Fatal("one address holds more than its share")
+	}
+	if _, ok := l.takeHandshakeSlot(from("203.0.113.8")); !ok {
+		t.Fatal("another address was refused")
+	}
+	held[0]()
+	held[0]() // once is once
+	if _, ok := l.takeHandshakeSlot(from("203.0.113.7")); !ok {
+		t.Fatal("a released slot is not free")
+	}
+	if _, ok := l.takeHandshakeSlot(from("203.0.113.7")); ok {
+		t.Fatal("releasing twice freed two slots")
+	}
+	for i := 0; ; i++ {
+		if _, ok := l.takeHandshakeSlot(from(fmt.Sprintf("198.51.100.%d", i))); !ok {
+			break
+		}
+	}
+	if l.pendingTotal != maxPendingHandshakes {
+		t.Fatalf("%d in all", l.pendingTotal)
+	}
+}
+
+func TestScannersGetOneLineAnHour(t *testing.T) {
+	var out bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	defer slog.SetDefault(before)
+	l := NewListener(&config.Config{}, nopHandler{})
+	for i := 0; i < 300; i++ {
+		l.logScanReject("failed to read header", io.EOF)
+	}
+	l.scanLogged = l.scanLogged.Add(-scanReportInterval)
+	l.logScanReject("failed to read header", io.EOF)
+	if n := strings.Count(out.String(), "\n"); n != 2 || !strings.Contains(out.String(), "connections=300") {
+		t.Fatalf("%d lines:\n%s", n, out.String())
 	}
 }

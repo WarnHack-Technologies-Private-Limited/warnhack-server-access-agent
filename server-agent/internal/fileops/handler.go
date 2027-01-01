@@ -62,6 +62,43 @@ type Handler struct {
 	workers   map[uint32]*worker // channelID → its queue, see dispatch.go
 }
 
+// maxPart bounds one part of a download, whatever the caller asks for.
+const maxPart = 8 << 20
+
+// downloadRequest asks for a file. Without a length that is all of it, as fast
+// as the connection takes it. With one it is a single part, answered with a
+// downloadPart after its data, so that the caller sets the pace, terminals on
+// the same connection are never far behind it, and a download can go on after
+// the connection was lost.
+type downloadRequest struct {
+	Path      string `json:"path"`
+	RequestID string `json:"requestId"`
+	Offset    int64  `json:"offset"`
+	Length    int64  `json:"length"`
+	// File is what the part before said it was, to notice a replaced file.
+	File string `json:"file"`
+}
+
+type downloadPart struct {
+	Next int64  `json:"next"` // where the next part begins
+	Size int64  `json:"size"`
+	End  bool   `json:"end"` // nothing follows
+	File string `json:"file"`
+}
+
+// fileID tells a file from another one that took its name.
+func fileID(f *os.File) string {
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%x-%x", st.Dev, st.Ino)
+}
+
 type download struct {
 	channelID uint32
 	cancelled atomic.Bool
@@ -254,22 +291,20 @@ func (h *Handler) list(channelID uint32, requestID, path string) {
 
 // HandleFileDownload processes a FILE_DOWNLOAD request.
 func (h *Handler) HandleFileDownload(channelID uint32, payload []byte) {
-	var req struct {
-		Path      string `json:"path"`
-		RequestID string `json:"requestId"`
-	}
+	var req downloadRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		h.sendError(channelID, "", "invalid request")
 		return
 	}
 
-	if h.as(func() { h.download(channelID, req.RequestID, req.Path) }) != nil {
+	if h.as(func() { h.download(channelID, req) }) != nil {
 		h.sendError(channelID, req.RequestID, noIdentity)
 	}
 }
 
-func (h *Handler) download(channelID uint32, requestID, path string) {
-	source, err := h.locate(path)
+func (h *Handler) download(channelID uint32, req downloadRequest) {
+	requestID := req.RequestID
+	source, err := h.locate(req.Path)
 	if err != nil {
 		h.sendError(channelID, requestID, pathErrMsg(err))
 		return
@@ -304,6 +339,25 @@ func (h *Handler) download(channelID uint32, requestID, path string) {
 	filePath := source.path()
 	totalSize := info.Size()
 
+	// What the caller gets of the file: all of it, or one part.
+	part := req.Length > 0
+	var content io.Reader = f
+	var offset int64
+	if part {
+		if req.File != "" && req.File != fileID(f) {
+			f.Close()
+			h.sendError(channelID, requestID, "the file was replaced while it was downloaded, please try again")
+			return
+		}
+		if _, err := f.Seek(max(req.Offset, 0), io.SeekStart); err != nil {
+			f.Close()
+			h.sendError(channelID, requestID, sanitizeErr(err))
+			return
+		}
+		offset = max(req.Offset, 0)
+		content = io.LimitReader(f, min(req.Length, maxPart))
+	}
+
 	d := &download{channelID: channelID}
 	h.mu.Lock()
 	h.downloads[d] = struct{}{}
@@ -318,10 +372,10 @@ func (h *Handler) download(channelID uint32, requestID, path string) {
 			h.mu.Unlock()
 		}()
 		buf := make([]byte, chunkSize)
-		var offset int64
+		start := offset
 
 		for {
-			n, readErr := f.Read(buf)
+			n, readErr := content.Read(buf)
 			// Stop when nobody is reading any more: a caller that only wanted
 			// the start of a large file closes the channel.
 			if d.cancelled.Load() {
@@ -341,6 +395,13 @@ func (h *Handler) download(channelID uint32, requestID, path string) {
 				h.sendError(channelID, requestID, "read failed")
 				return
 			}
+		}
+		if part {
+			h.sendJSON(channelID, 0x17, map[string]interface{}{
+				"requestId": requestID, "success": true,
+				"part": downloadPart{Next: offset, Size: totalSize, End: offset-start < min(req.Length, maxPart), File: fileID(f)},
+			})
+			return
 		}
 		if now, err := f.Stat(); err == nil && offset < totalSize && now.Size() < totalSize {
 			h.sendError(channelID, requestID, "the file became shorter while it was read, please try again")
@@ -451,6 +512,8 @@ func (h *Handler) upload(channelID uint32, payload []byte) {
 			if err := state.commit(); err != nil {
 				slog.Error("Upload failed", "path", state.target.path(), "error", err)
 				errMsg = "write failed: " + rootCause(err)
+			} else {
+				slog.Info("File upload complete", "path", state.target.path(), "bytes", state.written)
 			}
 		})
 		h.sendUploadAck(channelID, requestID, state.written, true, errMsg)
